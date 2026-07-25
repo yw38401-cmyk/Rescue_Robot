@@ -69,10 +69,14 @@ void Error_Handler(void);
 #define M4_IN1_GPIO_Port GPIOC
 #define M4_IN2_Pin GPIO_PIN_0
 #define M4_IN2_GPIO_Port GPIOB
-#define KEY1_Pin GPIO_PIN_10
-#define KEY1_GPIO_Port GPIOB
 #define BUZZER_Pin GPIO_PIN_10
 #define BUZZER_GPIO_Port GPIOA
+#define KEY_START_Pin GPIO_PIN_3
+#define KEY_START_GPIO_Port GPIOB
+#define KEY_RED_Pin GPIO_PIN_4
+#define KEY_RED_GPIO_Port GPIOB
+#define KEY_BLUE_Pin GPIO_PIN_5
+#define KEY_BLUE_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 

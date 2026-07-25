@@ -1,0 +1,22 @@
+# Local working files
+tmp/
+*.bak
+
+# Keil personal workspace state
+*.uvguix.*
+*.uvoptx
+
+# Keil generated build outputs
+**/MDK-ARM/stm32_firmware/
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.map
+*.lnp
+*.sct
+*.dep
+*.lst
+*.log
+*.build_log.htm
