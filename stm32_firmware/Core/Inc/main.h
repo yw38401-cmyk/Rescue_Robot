@@ -69,6 +69,12 @@ void Error_Handler(void);
 #define M4_IN1_GPIO_Port GPIOC
 #define M4_IN2_Pin GPIO_PIN_0
 #define M4_IN2_GPIO_Port GPIOB
+#define ENC3_A_Pin GPIO_PIN_8
+#define ENC3_A_GPIO_Port GPIOC
+#define ENC3_A_EXTI_IRQn EXTI9_5_IRQn
+#define ENC3_B_Pin GPIO_PIN_9
+#define ENC3_B_GPIO_Port GPIOC
+#define ENC3_B_EXTI_IRQn EXTI9_5_IRQn
 #define BUZZER_Pin GPIO_PIN_10
 #define BUZZER_GPIO_Port GPIOA
 #define KEY_START_Pin GPIO_PIN_3
