@@ -1,6 +1,10 @@
 # Local working files
 tmp/
 *.bak
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
 
 # Keil personal workspace state
 *.uvguix.*
@@ -19,4 +23,10 @@ tmp/
 *.dep
 *.lst
 *.log
+*.htm
+*.iex
 *.build_log.htm
+
+# Local legacy snapshot duplicates the formal HAL/CMSIS tree; keep its README only.
+saved_versions/wangdi_duoji/*
+!saved_versions/wangdi_duoji/README.md

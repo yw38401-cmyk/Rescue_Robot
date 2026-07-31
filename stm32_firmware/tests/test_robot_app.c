@@ -1,0 +1,127 @@
+/*
+ * robot_app.c 的电脑端 HAL 替身集成测试。
+ * 模拟毫秒节拍、按钮 GPIO、TIM3 比较值和方向输出，验证应用初始化、
+ * 消抖、启动锁存和故障处理始终保持电机安全输出。
+ */
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "main.h"
+#include "robot_app.h"
+#include "tim.h"
+
+GPIO_TypeDef mock_gpio_a = {1U};
+GPIO_TypeDef mock_gpio_b = {2U};
+GPIO_TypeDef mock_gpio_c = {3U};
+TIM_HandleTypeDef htim3 = {(void *)1, 123U, 456U};
+
+static uint32_t mock_tick;
+/* 三个按钮空闲为高电平，按下时测试代码把对应状态改为低电平。 */
+static GPIO_PinState start_state = GPIO_PIN_SET;
+static GPIO_PinState red_state = GPIO_PIN_SET;
+static GPIO_PinState blue_state = GPIO_PIN_SET;
+static unsigned int unsafe_direction_write_count;
+
+uint32_t HAL_GetTick(void)
+{
+  /* 用可控变量代替真实 SysTick，使测试可以精确推进消抖时间。 */
+  return mock_tick;
+}
+
+GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint16_t pin)
+{
+  if ((port == KEY_START_GPIO_Port) && (pin == KEY_START_Pin))
+  {
+    return start_state;
+  }
+  if ((port == KEY_RED_GPIO_Port) && (pin == KEY_RED_Pin))
+  {
+    return red_state;
+  }
+  if ((port == KEY_BLUE_GPIO_Port) && (pin == KEY_BLUE_Pin))
+  {
+    return blue_state;
+  }
+  return GPIO_PIN_SET;
+}
+
+void HAL_GPIO_WritePin(GPIO_TypeDef *port,
+                       uint16_t pin,
+                       GPIO_PinState state)
+{
+  (void)port;
+  (void)pin;
+  /* 安全阶段不允许任何方向引脚被写成高电平。 */
+  if (state != GPIO_PIN_RESET)
+  {
+    unsafe_direction_write_count++;
+  }
+}
+
+void MockHal_SetCompare(TIM_HandleTypeDef *timer,
+                        uint32_t channel,
+                        uint32_t value)
+{
+  /* 记录 robot_app 写入的两路 PWM 比较值，供 assert 检查。 */
+  if (channel == TIM_CHANNEL_1)
+  {
+    timer->compare_ch1 = value;
+  }
+  else if (channel == TIM_CHANNEL_4)
+  {
+    timer->compare_ch4 = value;
+  }
+}
+
+static void AdvanceAndTask(uint32_t milliseconds)
+{
+  mock_tick += milliseconds;
+  RobotApp_Task();
+}
+
+static void PressAndDebounce(GPIO_PinState *button_state)
+{
+  /* 先制造原始按下，再越过 30 ms 消抖时间触发稳定按下沿。 */
+  *button_state = GPIO_PIN_RESET;
+  RobotApp_Task();
+  AdvanceAndTask(31U);
+}
+
+int main(void)
+{
+  /* 初始化必须先清零两路 PWM，且不得写出任何高电平方向命令。 */
+  assert(RobotApp_Init() == HAL_OK);
+  assert(htim3.compare_ch1 == 0U);
+  assert(htim3.compare_ch4 == 0U);
+  assert(unsafe_direction_write_count == 0U);
+  assert(RobotApp_GetAlliance() == ROBOT_ALLIANCE_NONE);
+  assert(!RobotApp_IsStartLatched());
+
+  PressAndDebounce(&red_state);
+  assert(RobotApp_GetAlliance() == ROBOT_ALLIANCE_RED);
+  RobotApp_SetRdkAllianceConfirmation(ROBOT_ALLIANCE_RED, true);
+
+  PressAndDebounce(&start_state);
+  assert(RobotApp_IsStartLatched());
+  assert(htim3.compare_ch1 == 0U);
+  assert(htim3.compare_ch4 == 0U);
+
+  blue_state = GPIO_PIN_RESET;
+  AdvanceAndTask(31U);
+  assert(RobotApp_GetAlliance() == ROBOT_ALLIANCE_RED);
+
+  RobotApp_EmergencyStop();
+  assert(RobotApp_IsFaulted());
+  assert(!RobotApp_IsStartLatched());
+  assert(htim3.compare_ch1 == 0U);
+  assert(htim3.compare_ch4 == 0U);
+
+  puts("robot_app host tests passed");
+  return 0;
+}
+  /* 红方选择、RDK 同阵营确认和启动按下依次满足后锁存启动。 */
+  /* 即使已经锁存启动，当前阶段仍必须保持两路 PWM 为零。 */
+  /* 启动后再按蓝方不能改变已经锁定的红方阵营。 */
+  /* 故障处理必须撤销启动并再次保证所有底盘输出为零。 */

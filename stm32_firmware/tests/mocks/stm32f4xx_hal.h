@@ -1,0 +1,66 @@
+/*
+ * 电脑端 robot_app 测试使用的最小 HAL 替身。
+ * 只声明被正式应用实际调用的类型、常量和函数，不模拟完整 STM32 HAL。
+ */
+
+#ifndef STM32F4XX_HAL_H
+#define STM32F4XX_HAL_H
+
+#include <stdint.h>
+
+typedef struct
+{
+  uint32_t id;
+} GPIO_TypeDef;
+
+extern GPIO_TypeDef mock_gpio_a;
+extern GPIO_TypeDef mock_gpio_b;
+extern GPIO_TypeDef mock_gpio_c;
+
+#define GPIOA (&mock_gpio_a)
+#define GPIOB (&mock_gpio_b)
+#define GPIOC (&mock_gpio_c)
+
+typedef enum
+{
+  GPIO_PIN_RESET = 0,
+  GPIO_PIN_SET
+} GPIO_PinState;
+
+typedef enum
+{
+  HAL_OK = 0,
+  HAL_ERROR = 1
+} HAL_StatusTypeDef;
+
+typedef struct
+{
+  void *Instance;
+  uint32_t compare_ch1;
+  uint32_t compare_ch4;
+} TIM_HandleTypeDef;
+
+#define GPIO_PIN_0   ((uint16_t)0x0001U)
+#define GPIO_PIN_1   ((uint16_t)0x0002U)
+#define GPIO_PIN_3   ((uint16_t)0x0008U)
+#define GPIO_PIN_4   ((uint16_t)0x0010U)
+#define GPIO_PIN_5   ((uint16_t)0x0020U)
+#define GPIO_PIN_7   ((uint16_t)0x0080U)
+#define GPIO_PIN_10  ((uint16_t)0x0400U)
+
+#define TIM_CHANNEL_1 1U
+#define TIM_CHANNEL_4 4U
+
+uint32_t HAL_GetTick(void);
+GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint16_t pin);
+void HAL_GPIO_WritePin(GPIO_TypeDef *port,
+                       uint16_t pin,
+                       GPIO_PinState state);
+void MockHal_SetCompare(TIM_HandleTypeDef *timer,
+                        uint32_t channel,
+                        uint32_t value);
+
+#define __HAL_TIM_SET_COMPARE(timer, channel, value) \
+  MockHal_SetCompare((timer), (channel), (value))
+
+#endif /* STM32F4XX_HAL_H */
