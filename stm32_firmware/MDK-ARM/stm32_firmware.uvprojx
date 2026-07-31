@@ -10,6 +10,7 @@
       <TargetName>stm32_firmware</TargetName>
       <ToolsetNumber>0x4</ToolsetNumber>
       <ToolsetName>ARM-ADS</ToolsetName>
+      <pCCUsed>5060528::V5.06 update 5 (build 528)::ARMCC</pCCUsed>
       <uAC6>0</uAC6>
       <TargetOption>
         <TargetCommonOption>
@@ -335,7 +336,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32F405xx</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include</IncludePath>
+              <IncludePath>../Core/Inc;../../tests/rdk_stm32_uart4_link/stm32;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -390,6 +391,61 @@
           <GroupName>Application/User/Core</GroupName>
           <Files>
             <File>
+              <FileName>robot_app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/robot_app.c</FilePath>
+            </File>
+            <File>
+              <FileName>robot_start_gate.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/robot_start_gate.c</FilePath>
+            </File>
+            <File>
+              <FileName>buzzer_test.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/buzzer_test.c</FilePath>
+            </File>
+            <File>
+              <FileName>app_config.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>../Core/Inc/app_config.h</FilePath>
+            </File>
+            <File>
+              <FileName>robot_app.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>../Core/Inc/robot_app.h</FilePath>
+            </File>
+            <File>
+              <FileName>robot_start_gate.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>../Core/Inc/robot_start_gate.h</FilePath>
+            </File>
+            <File>
+              <FileName>buzzer_test.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>../Core/Inc/buzzer_test.h</FilePath>
+            </File>
+            <File>
+              <FileName>uart_link_test.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../../tests/rdk_stm32_uart4_link/stm32/uart_link_test.c</FilePath>
+            </File>
+            <File>
+              <FileName>uart_link_test_protocol.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../../tests/rdk_stm32_uart4_link/stm32/uart_link_test_protocol.c</FilePath>
+            </File>
+            <File>
+              <FileName>uart_link_test.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>../../tests/rdk_stm32_uart4_link/stm32/uart_link_test.h</FilePath>
+            </File>
+            <File>
+              <FileName>uart_link_test_protocol.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>../../tests/rdk_stm32_uart4_link/stm32/uart_link_test_protocol.h</FilePath>
+            </File>
+            <File>
               <FileName>main.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/main.c</FilePath>
@@ -403,11 +459,6 @@
               <FileName>adc.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/adc.c</FilePath>
-            </File>
-            <File>
-              <FileName>rtc.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Core/Src/rtc.c</FilePath>
             </File>
             <File>
               <FileName>tim.c</FileName>
@@ -513,16 +564,6 @@
               <FileName>stm32f4xx_hal_exti.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_exti.c</FilePath>
-            </File>
-            <File>
-              <FileName>stm32f4xx_hal_rtc.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_rtc.c</FilePath>
-            </File>
-            <File>
-              <FileName>stm32f4xx_hal_rtc_ex.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_rtc_ex.c</FilePath>
             </File>
             <File>
               <FileName>stm32f4xx_hal_tim.c</FileName>
