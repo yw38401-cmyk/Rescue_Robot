@@ -1,7 +1,7 @@
 /*
  * robot_app.c 的电脑端 HAL 替身集成测试。
- * 模拟毫秒节拍、按钮 GPIO、TIM3 比较值和方向输出，验证应用初始化、
- * 消抖、启动锁存和故障处理始终保持电机安全输出。
+ * 模拟毫秒节拍、按钮 GPIO、TIM3 比较值、M1/M2安全PWM GPIO和四电机
+ * 方向输出，验证应用初始化、消抖、启动锁存和故障处理始终安全停车。
  */
 
 #include <assert.h>
@@ -15,7 +15,9 @@
 GPIO_TypeDef mock_gpio_a = {1U};
 GPIO_TypeDef mock_gpio_b = {2U};
 GPIO_TypeDef mock_gpio_c = {3U};
-TIM_HandleTypeDef htim3 = {(void *)1, 123U, 456U};
+TIM_HandleTypeDef htim2 = {(void *)2, 789U, 0U};
+TIM_HandleTypeDef htim3 = {(void *)3, 123U, 456U};
+TIM_HandleTypeDef htim5 = {(void *)5, 987U, 0U};
 
 static uint32_t mock_tick;
 /* 三个按钮空闲为高电平，按下时测试代码把对应状态改为低电平。 */
@@ -23,6 +25,7 @@ static GPIO_PinState start_state = GPIO_PIN_SET;
 static GPIO_PinState red_state = GPIO_PIN_SET;
 static GPIO_PinState blue_state = GPIO_PIN_SET;
 static unsigned int unsafe_direction_write_count;
+static unsigned int safe_output_low_write_count;
 
 uint32_t HAL_GetTick(void)
 {
@@ -53,10 +56,14 @@ void HAL_GPIO_WritePin(GPIO_TypeDef *port,
 {
   (void)port;
   (void)pin;
-  /* 安全阶段不允许任何方向引脚被写成高电平。 */
+  /* 安全阶段不允许任何 PWM GPIO 或方向引脚被写成高电平。 */
   if (state != GPIO_PIN_RESET)
   {
     unsafe_direction_write_count++;
+  }
+  else
+  {
+    safe_output_low_write_count++;
   }
 }
 
@@ -91,11 +98,15 @@ static void PressAndDebounce(GPIO_PinState *button_state)
 
 int main(void)
 {
-  /* 初始化必须先清零两路 PWM，且不得写出任何高电平方向命令。 */
+  /* 初始化必须先清零四驱全部输出，且不得写出任何高电平命令。 */
   assert(RobotApp_Init() == HAL_OK);
   assert(htim3.compare_ch1 == 0U);
   assert(htim3.compare_ch4 == 0U);
+  assert(htim2.compare_ch1 == 0U);
+  assert(htim5.compare_ch1 == 0U);
   assert(unsafe_direction_write_count == 0U);
+  /* 两个M1/M2 PWM GPIO加八个方向GPIO，初始化至少各清零一次。 */
+  assert(safe_output_low_write_count >= 8U);
   assert(RobotApp_GetAlliance() == ROBOT_ALLIANCE_NONE);
   assert(!RobotApp_IsStartLatched());
 
@@ -117,11 +128,13 @@ int main(void)
   assert(!RobotApp_IsStartLatched());
   assert(htim3.compare_ch1 == 0U);
   assert(htim3.compare_ch4 == 0U);
+  assert(htim2.compare_ch1 == 0U);
+  assert(htim5.compare_ch1 == 0U);
 
   puts("robot_app host tests passed");
   return 0;
 }
   /* 红方选择、RDK 同阵营确认和启动按下依次满足后锁存启动。 */
-  /* 即使已经锁存启动，当前阶段仍必须保持两路 PWM 为零。 */
+  /* 即使已经锁存启动，当前阶段仍必须保持四驱全部输出为零。 */
   /* 启动后再按蓝方不能改变已经锁定的红方阵营。 */
   /* 故障处理必须撤销启动并再次保证所有底盘输出为零。 */

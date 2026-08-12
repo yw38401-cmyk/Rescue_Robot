@@ -43,7 +43,7 @@ static DebouncedButton blue_button;
 static RobotStartGate start_gate;
 
 /**
-  * @brief 将左右电机 PWM 和四个方向引脚全部恢复为安全值。
+  * @brief 将 M1～M4 的 PWM 和八个方向引脚全部恢复为安全值。
   *
   * 先判断 TIM3 句柄是否已经初始化，保证 Error_Handler() 即使在外设
   * 初始化中途被调用，也不会通过空定时器句柄访问寄存器。
@@ -52,27 +52,52 @@ static void MotorOutputs_Stop(void)
 {
   if (APP_MOTOR_PWM_TIMER.Instance != NULL)
   {
-    /* 比较值为 0，两个 PWM 通道都不输出有效占空比。 */
+    /* M3左前和M4右前的两个硬件PWM通道均清零。 */
     __HAL_TIM_SET_COMPARE(&APP_MOTOR_PWM_TIMER,
-                          APP_MOTOR_LEFT_PWM_CHANNEL,
+                          APP_MOTOR_M3_PWM_CHANNEL,
                           0U);
     __HAL_TIM_SET_COMPARE(&APP_MOTOR_PWM_TIMER,
-                          APP_MOTOR_RIGHT_PWM_CHANNEL,
+                          APP_MOTOR_M4_PWM_CHANNEL,
                           0U);
   }
 
-  /* 四个方向输入全部拉低，禁止遗留方向命令继续作用于驱动器。 */
-  HAL_GPIO_WritePin(APP_MOTOR_LEFT_IN1_GPIO_PORT,
-                    APP_MOTOR_LEFT_IN1_PIN,
+  if (APP_MOTOR_M1_PWM_TIMER.Instance != NULL)
+  {
+    __HAL_TIM_SET_COMPARE(&APP_MOTOR_M1_PWM_TIMER,
+                          APP_MOTOR_M1_PWM_CHANNEL,
+                          0U);
+  }
+  if (APP_MOTOR_M2_PWM_TIMER.Instance != NULL)
+  {
+    __HAL_TIM_SET_COMPARE(&APP_MOTOR_M2_PWM_TIMER,
+                          APP_MOTOR_M2_PWM_CHANNEL,
+                          0U);
+  }
+
+  /* 八个方向输入全部拉低，禁止任何电机遗留方向命令。 */
+  HAL_GPIO_WritePin(APP_MOTOR_M1_IN1_GPIO_PORT,
+                    APP_MOTOR_M1_IN1_PIN,
                     GPIO_PIN_RESET);
-  HAL_GPIO_WritePin(APP_MOTOR_LEFT_IN2_GPIO_PORT,
-                    APP_MOTOR_LEFT_IN2_PIN,
+  HAL_GPIO_WritePin(APP_MOTOR_M1_IN2_GPIO_PORT,
+                    APP_MOTOR_M1_IN2_PIN,
                     GPIO_PIN_RESET);
-  HAL_GPIO_WritePin(APP_MOTOR_RIGHT_IN1_GPIO_PORT,
-                    APP_MOTOR_RIGHT_IN1_PIN,
+  HAL_GPIO_WritePin(APP_MOTOR_M2_IN1_GPIO_PORT,
+                    APP_MOTOR_M2_IN1_PIN,
                     GPIO_PIN_RESET);
-  HAL_GPIO_WritePin(APP_MOTOR_RIGHT_IN2_GPIO_PORT,
-                    APP_MOTOR_RIGHT_IN2_PIN,
+  HAL_GPIO_WritePin(APP_MOTOR_M2_IN2_GPIO_PORT,
+                    APP_MOTOR_M2_IN2_PIN,
+                    GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(APP_MOTOR_M3_IN1_GPIO_PORT,
+                    APP_MOTOR_M3_IN1_PIN,
+                    GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(APP_MOTOR_M3_IN2_GPIO_PORT,
+                    APP_MOTOR_M3_IN2_PIN,
+                    GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(APP_MOTOR_M4_IN1_GPIO_PORT,
+                    APP_MOTOR_M4_IN1_PIN,
+                    GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(APP_MOTOR_M4_IN2_GPIO_PORT,
+                    APP_MOTOR_M4_IN2_PIN,
                     GPIO_PIN_RESET);
 }
 
