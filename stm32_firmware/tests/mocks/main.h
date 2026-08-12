@@ -12,6 +12,18 @@ extern GPIO_TypeDef mock_gpio_a;
 extern GPIO_TypeDef mock_gpio_b;
 extern GPIO_TypeDef mock_gpio_c;
 
+#define M1_PWM_Pin         GPIO_PIN_0
+#define M1_PWM_GPIO_Port   (&mock_gpio_a)
+#define M1_IN1_Pin         GPIO_PIN_1
+#define M1_IN1_GPIO_Port   (&mock_gpio_a)
+#define M1_IN2_Pin         GPIO_PIN_2
+#define M1_IN2_GPIO_Port   (&mock_gpio_a)
+#define M2_IN1_Pin         GPIO_PIN_3
+#define M2_IN1_GPIO_Port   (&mock_gpio_a)
+#define M2_IN2_Pin         GPIO_PIN_4
+#define M2_IN2_GPIO_Port   (&mock_gpio_a)
+#define M2_PWM_Pin         GPIO_PIN_5
+#define M2_PWM_GPIO_Port   (&mock_gpio_a)
 #define M3_IN1_Pin         GPIO_PIN_7
 #define M3_IN1_GPIO_Port   (&mock_gpio_a)
 #define M3_IN2_Pin         GPIO_PIN_4

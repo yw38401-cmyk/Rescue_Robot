@@ -42,6 +42,7 @@ typedef struct
 
 #define GPIO_PIN_0   ((uint16_t)0x0001U)
 #define GPIO_PIN_1   ((uint16_t)0x0002U)
+#define GPIO_PIN_2   ((uint16_t)0x0004U)
 #define GPIO_PIN_3   ((uint16_t)0x0008U)
 #define GPIO_PIN_4   ((uint16_t)0x0010U)
 #define GPIO_PIN_5   ((uint16_t)0x0020U)
