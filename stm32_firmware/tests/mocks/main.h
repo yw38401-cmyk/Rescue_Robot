@@ -32,6 +32,16 @@ extern GPIO_TypeDef mock_gpio_c;
 #define M4_IN1_GPIO_Port   (&mock_gpio_c)
 #define M4_IN2_Pin         GPIO_PIN_0
 #define M4_IN2_GPIO_Port   (&mock_gpio_b)
+#define IMU_CS_Pin         GPIO_PIN_2
+#define IMU_CS_GPIO_Port   (&mock_gpio_b)
+#define ENC3_A_Pin         GPIO_PIN_8
+#define ENC3_A_GPIO_Port   (&mock_gpio_c)
+#define ENC3_B_Pin         GPIO_PIN_9
+#define ENC3_B_GPIO_Port   (&mock_gpio_c)
+#define ENC1_A_Pin         GPIO_PIN_14
+#define ENC1_A_GPIO_Port   (&mock_gpio_b)
+#define ENC1_B_Pin         GPIO_PIN_15
+#define ENC1_B_GPIO_Port   (&mock_gpio_b)
 
 #define KEY_START_Pin       GPIO_PIN_3
 #define KEY_START_GPIO_Port (&mock_gpio_b)

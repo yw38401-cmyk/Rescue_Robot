@@ -81,6 +81,8 @@ void Error_Handler(void);
 #define M4_IN1_GPIO_Port GPIOC
 #define M4_IN2_Pin GPIO_PIN_0
 #define M4_IN2_GPIO_Port GPIOB
+#define IMU_CS_Pin GPIO_PIN_2
+#define IMU_CS_GPIO_Port GPIOB
 #define ENC3_A_Pin GPIO_PIN_8
 #define ENC3_A_GPIO_Port GPIOC
 #define ENC3_A_EXTI_IRQn EXTI9_5_IRQn
@@ -95,6 +97,12 @@ void Error_Handler(void);
 #define KEY_RED_GPIO_Port GPIOB
 #define KEY_BLUE_Pin GPIO_PIN_5
 #define KEY_BLUE_GPIO_Port GPIOB
+#define ENC1_A_Pin GPIO_PIN_14
+#define ENC1_A_GPIO_Port GPIOB
+#define ENC1_A_EXTI_IRQn EXTI15_10_IRQn
+#define ENC1_B_Pin GPIO_PIN_15
+#define ENC1_B_GPIO_Port GPIOB
+#define ENC1_B_EXTI_IRQn EXTI15_10_IRQn
 
 /* USER CODE BEGIN Private defines */
 

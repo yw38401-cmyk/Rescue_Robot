@@ -70,9 +70,56 @@ Invoke-C11Test `
     -Name 'robot_app_host' `
     -Sources @(
         (Join-Path $sourceRoot 'robot_start_gate.c'),
+        (Join-Path $sourceRoot 'pid_controller.c'),
+        (Join-Path $sourceRoot 'yaw_rate_controller.c'),
+        (Join-Path $sourceRoot 'yaw_angle_controller.c'),
+        (Join-Path $sourceRoot 'chassis_controller.c'),
         (Join-Path $sourceRoot 'robot_app.c'),
         (Join-Path $testRoot 'test_robot_app.c')
     ) `
     -IncludePaths @($mockRoot, $includeRoot)
+
+Invoke-C11Test `
+    -Name 'chassis_controller_host' `
+    -Sources @(
+        (Join-Path $sourceRoot 'pid_controller.c'),
+        (Join-Path $sourceRoot 'yaw_rate_controller.c'),
+        (Join-Path $sourceRoot 'yaw_angle_controller.c'),
+        (Join-Path $sourceRoot 'chassis_controller.c'),
+        (Join-Path $testRoot 'test_chassis_controller.c')
+    ) `
+    -IncludePaths @($mockRoot, $includeRoot)
+
+Invoke-C11Test `
+    -Name 'onboard_imu_test_host' `
+    -Sources @(
+        (Join-Path $sourceRoot 'onboard_imu_test.c'),
+        (Join-Path $testRoot 'test_onboard_imu_test.c')
+    ) `
+    -IncludePaths @($mockRoot, $includeRoot)
+
+Invoke-C11Test `
+    -Name 'motor_feedforward' `
+    -Sources @(
+        (Join-Path $sourceRoot 'motor_feedforward.c'),
+        (Join-Path $testRoot 'test_motor_feedforward.c')
+    ) `
+    -IncludePaths @($includeRoot)
+
+Invoke-C11Test `
+    -Name 'hybrid_speed_estimator' `
+    -Sources @(
+        (Join-Path $sourceRoot 'hybrid_speed_estimator.c'),
+        (Join-Path $testRoot 'test_hybrid_speed_estimator.c')
+    ) `
+    -IncludePaths @($includeRoot)
+
+Invoke-C11Test `
+    -Name 's_curve_velocity_profile' `
+    -Sources @(
+        (Join-Path $sourceRoot 's_curve_velocity_profile.c'),
+        (Join-Path $testRoot 'test_s_curve_velocity_profile.c')
+    ) `
+    -IncludePaths @($includeRoot)
 
 Write-Output 'All STM32 host tests passed.'

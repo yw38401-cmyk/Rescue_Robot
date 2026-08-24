@@ -4,6 +4,8 @@
 > 用途：供新 Codex 对话快速了解此前讨论、已经确定的方案、已完成操作和仍需整改的内容。
 > 详细整改依据：`docs/rectification_handoff/02_audit/repository_audit_rectification_handoff.md`
 
+> 状态提示（2026-08-19）：本文件是历史对话快照。“正式工程为空应用”“按钮未接入”“协议文档缺失”等内容描述的是当时状态，不代表当前实现。最新状态请查看`../../current_development_status.md`、`../../test_record.md`和正式`stm32_firmware/`。
+
 ## 1. 最初目标
 
 本轮对话的起点是确定智能救援机器人整车设计思路，并最终形成 Markdown 设计文档。

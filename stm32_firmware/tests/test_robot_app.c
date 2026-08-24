@@ -9,15 +9,28 @@
 #include <stdio.h>
 
 #include "main.h"
+#include "onboard_imu_test.h"
 #include "robot_app.h"
 #include "tim.h"
 
-GPIO_TypeDef mock_gpio_a = {1U};
-GPIO_TypeDef mock_gpio_b = {2U};
-GPIO_TypeDef mock_gpio_c = {3U};
-TIM_HandleTypeDef htim2 = {(void *)2, 789U, 0U};
-TIM_HandleTypeDef htim3 = {(void *)3, 123U, 456U};
-TIM_HandleTypeDef htim5 = {(void *)5, 987U, 0U};
+GPIO_TypeDef mock_gpio_a = {1U, 0U};
+GPIO_TypeDef mock_gpio_b = {2U, 0U};
+GPIO_TypeDef mock_gpio_c = {3U, 0U};
+uint32_t mock_tim1_instance;
+uint32_t mock_tim2_instance;
+uint32_t mock_tim3_instance;
+uint32_t mock_tim5_instance;
+uint32_t mock_tim8_instance;
+TIM_HandleTypeDef htim1 = {TIM1, 0U, 0U, 0U};
+TIM_HandleTypeDef htim2 = {TIM2, 789U, 0U, 0U};
+TIM_HandleTypeDef htim3 = {TIM3, 123U, 456U, 0U};
+TIM_HandleTypeDef htim5 = {TIM5, 987U, 0U, 0U};
+TIM_HandleTypeDef htim8 = {TIM8, 0U, 0U, 0U};
+
+volatile OnboardImuTestState g_onboard_imu_test_state =
+    ONBOARD_IMU_TEST_READY;
+volatile int32_t g_onboard_imu_test_yaw_rate_mdps;
+volatile int32_t g_onboard_imu_test_yaw_mdeg;
 
 static uint32_t mock_tick;
 /* 三个按钮空闲为高电平，按下时测试代码把对应状态改为低电平。 */
@@ -80,6 +93,22 @@ void MockHal_SetCompare(TIM_HandleTypeDef *timer,
   {
     timer->compare_ch4 = value;
   }
+}
+
+HAL_StatusTypeDef HAL_TIM_PWM_Start(TIM_HandleTypeDef *timer,
+                                    uint32_t channel)
+{
+  (void)timer;
+  (void)channel;
+  return HAL_OK;
+}
+
+HAL_StatusTypeDef HAL_TIM_Encoder_Start(TIM_HandleTypeDef *timer,
+                                        uint32_t channel)
+{
+  (void)timer;
+  (void)channel;
+  return HAL_OK;
 }
 
 static void AdvanceAndTask(uint32_t milliseconds)
