@@ -1,0 +1,18 @@
+[Unit]
+Description=Rescue robot Mode76 PB4 isolated reverse-left 90 degree test
+After=local-fs.target
+ConditionPathExists=/dev/ttyS1
+Conflicts=mode75_button_straight_turn.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 -u /home/sunrise/v1_active_link_test.py --stage ground-button-straight-turn --duration 70 --permit-motion --service-mode --repeat --log /home/sunrise/mode76_reverse_left90.log
+Restart=no
+KillSignal=SIGINT
+TimeoutStopSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

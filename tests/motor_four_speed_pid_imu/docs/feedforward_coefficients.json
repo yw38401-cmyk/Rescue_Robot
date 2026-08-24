@@ -1,0 +1,335 @@
+{
+  "pwm_period_counts": 1049,
+  "speed_unit": "encoder_count_per_20ms",
+  "ka_status": "not_identified_by_steady_state_sweep",
+  "wheels": {
+    "M1": {
+      "forward": {
+        "valid": true,
+        "ks_pwm": 36.45811099719724,
+        "kv_pwm_per_count_per_20ms": 3.42767966800914,
+        "pwm_r_squared": 0.9993318460659979,
+        "points": [
+          {
+            "pwm": 80.0,
+            "speed": 13.0
+          },
+          {
+            "pwm": 100.0,
+            "speed": 19.0
+          },
+          {
+            "pwm": 120.0,
+            "speed": 23.8
+          },
+          {
+            "pwm": 140.0,
+            "speed": 30.0
+          },
+          {
+            "pwm": 160.0,
+            "speed": 35.8
+          },
+          {
+            "pwm": 180.0,
+            "speed": 41.8
+          },
+          {
+            "pwm": 200.0,
+            "speed": 47.6
+          },
+          {
+            "pwm": 220.0,
+            "speed": 54.0
+          }
+        ]
+      },
+      "reverse": {
+        "valid": true,
+        "ks_pwm": 46.813723144648065,
+        "kv_pwm_per_count_per_20ms": 3.1652232164218383,
+        "pwm_r_squared": 0.997045313172879,
+        "points": [
+          {
+            "pwm": 80.0,
+            "speed": 12.0
+          },
+          {
+            "pwm": 100.0,
+            "speed": 16.6
+          },
+          {
+            "pwm": 120.0,
+            "speed": 21.6
+          },
+          {
+            "pwm": 140.0,
+            "speed": 29.2
+          },
+          {
+            "pwm": 160.0,
+            "speed": 35.8
+          },
+          {
+            "pwm": 180.0,
+            "speed": 42.0
+          },
+          {
+            "pwm": 200.0,
+            "speed": 48.4
+          },
+          {
+            "pwm": 220.0,
+            "speed": 55.2
+          }
+        ]
+      }
+    },
+    "M2": {
+      "forward": {
+        "valid": true,
+        "ks_pwm": 37.74521202780896,
+        "kv_pwm_per_count_per_20ms": 3.3837162915505967,
+        "pwm_r_squared": 0.9994047761115514,
+        "points": [
+          {
+            "pwm": 80.0,
+            "speed": 12.8
+          },
+          {
+            "pwm": 100.0,
+            "speed": 18.8
+          },
+          {
+            "pwm": 120.0,
+            "speed": 24.0
+          },
+          {
+            "pwm": 140.0,
+            "speed": 29.8
+          },
+          {
+            "pwm": 160.0,
+            "speed": 35.8
+          },
+          {
+            "pwm": 180.0,
+            "speed": 41.8
+          },
+          {
+            "pwm": 200.0,
+            "speed": 48.2
+          },
+          {
+            "pwm": 220.0,
+            "speed": 54.2
+          }
+        ]
+      },
+      "reverse": {
+        "valid": true,
+        "ks_pwm": 43.37352352147791,
+        "kv_pwm_per_count_per_20ms": 3.248331347403567,
+        "pwm_r_squared": 0.9988618893265969,
+        "points": [
+          {
+            "pwm": 80.0,
+            "speed": 12.2
+          },
+          {
+            "pwm": 100.0,
+            "speed": 16.8
+          },
+          {
+            "pwm": 120.0,
+            "speed": 23.6
+          },
+          {
+            "pwm": 140.0,
+            "speed": 29.2
+          },
+          {
+            "pwm": 160.0,
+            "speed": 35.6
+          },
+          {
+            "pwm": 180.0,
+            "speed": 42.2
+          },
+          {
+            "pwm": 200.0,
+            "speed": 48.6
+          },
+          {
+            "pwm": 220.0,
+            "speed": 54.4
+          }
+        ]
+      }
+    },
+    "M3": {
+      "forward": {
+        "valid": true,
+        "ks_pwm": 36.4161054994388,
+        "kv_pwm_per_count_per_20ms": 3.4315375982042657,
+        "pwm_r_squared": 0.9992310672866228,
+        "points": [
+          {
+            "pwm": 80.0,
+            "speed": 13.0
+          },
+          {
+            "pwm": 100.0,
+            "speed": 19.0
+          },
+          {
+            "pwm": 120.0,
+            "speed": 23.6
+          },
+          {
+            "pwm": 140.0,
+            "speed": 30.2
+          },
+          {
+            "pwm": 160.0,
+            "speed": 35.8
+          },
+          {
+            "pwm": 180.0,
+            "speed": 41.6
+          },
+          {
+            "pwm": 200.0,
+            "speed": 47.8
+          },
+          {
+            "pwm": 220.0,
+            "speed": 53.8
+          }
+        ]
+      },
+      "reverse": {
+        "valid": true,
+        "ks_pwm": 45.73034352239492,
+        "kv_pwm_per_count_per_20ms": 3.1813777720093084,
+        "pwm_r_squared": 0.9979679082433962,
+        "points": [
+          {
+            "pwm": 80.0,
+            "speed": 12.0
+          },
+          {
+            "pwm": 100.0,
+            "speed": 16.8
+          },
+          {
+            "pwm": 120.0,
+            "speed": 22.2
+          },
+          {
+            "pwm": 140.0,
+            "speed": 29.4
+          },
+          {
+            "pwm": 160.0,
+            "speed": 36.2
+          },
+          {
+            "pwm": 180.0,
+            "speed": 41.8
+          },
+          {
+            "pwm": 200.0,
+            "speed": 48.6
+          },
+          {
+            "pwm": 220.0,
+            "speed": 55.2
+          }
+        ]
+      }
+    },
+    "M4": {
+      "forward": {
+        "valid": true,
+        "ks_pwm": 38.48723199392451,
+        "kv_pwm_per_count_per_20ms": 3.3740625720446444,
+        "pwm_r_squared": 0.999365199910366,
+        "points": [
+          {
+            "pwm": 80.0,
+            "speed": 12.6
+          },
+          {
+            "pwm": 100.0,
+            "speed": 18.6
+          },
+          {
+            "pwm": 120.0,
+            "speed": 23.4
+          },
+          {
+            "pwm": 140.0,
+            "speed": 30.2
+          },
+          {
+            "pwm": 160.0,
+            "speed": 35.8
+          },
+          {
+            "pwm": 180.0,
+            "speed": 41.8
+          },
+          {
+            "pwm": 200.0,
+            "speed": 48.0
+          },
+          {
+            "pwm": 220.0,
+            "speed": 54.0
+          }
+        ]
+      },
+      "reverse": {
+        "valid": true,
+        "ks_pwm": 44.95942158643793,
+        "kv_pwm_per_count_per_20ms": 3.195150674176793,
+        "pwm_r_squared": 0.9984845856802476,
+        "points": [
+          {
+            "pwm": 80.0,
+            "speed": 12.0
+          },
+          {
+            "pwm": 100.0,
+            "speed": 16.8
+          },
+          {
+            "pwm": 120.0,
+            "speed": 22.6
+          },
+          {
+            "pwm": 140.0,
+            "speed": 29.4
+          },
+          {
+            "pwm": 160.0,
+            "speed": 36.2
+          },
+          {
+            "pwm": 180.0,
+            "speed": 42.8
+          },
+          {
+            "pwm": 200.0,
+            "speed": 48.4
+          },
+          {
+            "pwm": 220.0,
+            "speed": 54.8
+          }
+        ]
+      }
+    }
+  }
+}

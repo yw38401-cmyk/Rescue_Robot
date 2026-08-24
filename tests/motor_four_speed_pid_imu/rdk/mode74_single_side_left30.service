@@ -1,0 +1,17 @@
+[Unit]
+Description=Rescue robot Mode74 repeatable single-side left 30 degree test
+After=local-fs.target
+ConditionPathExists=/dev/ttyS1
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 -u /home/sunrise/v1_active_link_test.py --stage ground-single-left-30 --duration 20 --permit-motion --service-mode --repeat --log /home/sunrise/mode74_single_side_left30.log
+Restart=no
+KillSignal=SIGINT
+TimeoutStopSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

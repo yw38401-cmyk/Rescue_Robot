@@ -1,0 +1,17 @@
+[Unit]
+Description=Rescue robot Mode73 offline 4 m active link
+After=local-fs.target
+ConditionPathExists=/dev/ttyS1
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 -u /home/sunrise/v1_active_link_test.py --stage ground-distance-4m --duration 35 --permit-motion --service-mode --log /home/sunrise/mode73_offline_4m.log
+Restart=no
+KillSignal=SIGINT
+TimeoutStopSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
