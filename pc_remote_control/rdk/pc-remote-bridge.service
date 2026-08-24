@@ -1,0 +1,18 @@
+[Unit]
+Description=Rescue Robot PC Remote TCP-UART Bridge
+Wants=network-online.target
+After=network-online.target
+Conflicts=mode73_offline_4m.service mode74_single_side_left30.service
+Conflicts=mode75_button_straight_turn.service mode76_reverse_left90.service
+
+[Service]
+Type=simple
+User=sunrise
+Group=sunrise
+EnvironmentFile=/etc/rescue-robot/pc_remote_bridge.env
+ExecStart=/usr/bin/python3 /home/sunrise/pc_remote_control/pc_remote_bridge.py --serial-port /dev/ttyS1 --baud 115200 --bind 0.0.0.0 --port 8765
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
