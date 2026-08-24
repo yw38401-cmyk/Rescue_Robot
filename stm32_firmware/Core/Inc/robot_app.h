@@ -20,13 +20,13 @@
 /**
   * @brief 在 CubeMX 外设初始化完成后初始化机器人应用。
   * @retval HAL_OK 当前安全应用初始化成功。
-  * @note  函数首先停车，再初始化按钮和启动门控。
+  * @note  函数首先停车，再初始化底盘、按钮和启动门控。
   */
 HAL_StatusTypeDef RobotApp_Init(void);
 
 /**
-  * @brief 主循环周期任务；负责按钮消抖、阵营选择和启动门控。
-  * @note  当前阶段每轮都强制停车，尚未开放底盘输出。
+  * @brief 主循环周期任务；负责按钮、启动门控和底盘安全调度。
+  * @note  UART4看门狗和低压保护完成前，底盘运动许可保持关闭。
   */
 void RobotApp_Task(void);
 

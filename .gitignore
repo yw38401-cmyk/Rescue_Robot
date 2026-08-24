@@ -1,5 +1,6 @@
 # Local working files
 tmp/
+.codex_tmp/
 *.bak
 __pycache__/
 *.py[cod]

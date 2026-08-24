@@ -1,14 +1,14 @@
 /**
   ******************************************************************************
   * @file    robot_app.c
-  * @brief   正式 STM32 应用调度、按钮消抖和底盘安全停车实现。
+  * @brief   正式 STM32 应用调度、按钮消抖和底盘安全门控实现。
   *
   * 当前整改阶段的执行顺序：
   * 1. RobotApp_Init() 先把 PWM 和方向输出归零；
   * 2. 初始化三个低有效按钮的消抖状态；
   * 3. RobotApp_Task() 在主循环中非阻塞地更新按钮；
   * 4. robot_start_gate 模块执行阵营选择和启动规则；
-  * 5. 在 UART4、低电压、堵转等保护完成前，每轮继续强制停车。
+  * 5. 底盘三环已经迁入，但UART4看门狗和低压保护完成前不发运动许可。
   *
   * 本文件不在中断中延时、打印日志或执行阻塞式串口收发。
   ******************************************************************************
@@ -17,6 +17,7 @@
 #include "robot_app.h"
 
 #include "app_config.h"
+#include "chassis_controller.h"
 
 /** 单个低有效按钮的非阻塞消抖状态。 */
 typedef struct
@@ -181,7 +182,13 @@ HAL_StatusTypeDef RobotApp_Init(void)
               APP_KEY_BLUE_PIN,
               now);
 
-  /* 当前阶段无其他可能失败的外设启动操作。 */
+  /* 只启动PWM/编码器硬件，比较值仍为0且运动许可默认为false。 */
+  if (ChassisController_Init() != HAL_OK)
+  {
+    RobotStartGate_EnterFault(&start_gate);
+    MotorOutputs_Stop();
+    return HAL_ERROR;
+  }
   return HAL_OK;
 }
 
@@ -197,10 +204,11 @@ void RobotApp_Task(void)
   Button_Update(&blue_button, now);
 
   /*
-   * 第一阶段有意保持底盘锁止。只有通信协议、指令超时、低电压和
-   * 堵转保护全部迁入并分别验证后，后续阶段才能开放非零电机输出。
+   * 三环模块已迁入，但正式UART4指令看门狗与低压阈值还没验证。
+   * 当前始终撤销运动许可；这不会阻止编码器初始化，也不会产生PWM。
    */
-  MotorOutputs_Stop();
+  ChassisController_SetSafetyPermit(false);
+  ChassisController_Task();
 
   /* 规则层只接收消抖后的稳定电平和单周期按下沿。 */
   red_pressed = Button_IsPressed(&red_button);
@@ -222,6 +230,7 @@ void RobotApp_EmergencyStop(void)
 {
   /* 先锁死规则状态，再清除物理输出，防止后续任务重新启动车辆。 */
   RobotStartGate_EnterFault(&start_gate);
+  ChassisController_EmergencyStop();
   MotorOutputs_Stop();
 }
 

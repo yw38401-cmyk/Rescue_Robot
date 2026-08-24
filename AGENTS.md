@@ -7,7 +7,7 @@
 当前总体架构：
 
 - RDK X5 + GS130W：视觉识别、目标定位与上层任务判断。
-- STM32F405RGT6：电机、编码器、舵机、JY901P、状态机和安全保护。
+- STM32F405RGT6：电机、编码器、两路舵机、控制板板载LSM6DS3TR-C、状态机和安全保护；当前方案不使用外接JY901P。
 - 两块控制器通过 UART4 通信，比赛运行时不得依赖人工遥控。
 
 ## 项目入口与阅读顺序
@@ -18,11 +18,14 @@
 2. `docs/rectification_handoff/README.md`。
 3. `docs/rectification_handoff/01_conversation/conversation_summary.md`。
 4. `docs/rectification_handoff/02_audit/repository_audit_rectification_handoff.md`。
-5. 与当前任务直接相关的设计、协议和测试文档。
+5. `docs/current_development_status.md`。
+6. 底盘、编码器、板载IMU或RDK实时运动计算任务继续读取`docs/chassis_control_algorithm_baseline.md`。
+7. 继续底盘三环PID、板载IMU、RDK链路和2026-08-24转向收尾时读取`docs/rectification_handoff/04_chassis_pid_imu/chassis_pid_imu_dialog_handoff_20260824.md`；2026-08-19文件只作更早阶段历史参考。
+8. 与当前任务直接相关的设计、协议和测试文档。
 
 `docs/rectification_handoff/03_new_dialog/new_dialog_prompt.md` 可作为新整改对话的开场任务。
 
-当前正式 STM32 工程入口是 `stm32_firmware/`。根目录旧 `main.c`、旧 `app_config.h` 和 `saved_versions/` 只能作为历史参考，不得直接视为正式工程或覆盖 CubeMX 文件。当前正式工程已经接入安全应用骨架、三按钮启动门控、蜂鸣器测试和 UART4 PING/PONG 诊断模块，但电机闭环、正式 V1 协议、通信看门狗、低电压、堵转、舵机和完整任务状态机尚未完成，仍不是比赛固件。
+当前正式 STM32 工程入口是 `stm32_firmware/`。根目录旧 `main.c`、旧 `app_config.h` 和 `saved_versions/` 只能作为历史参考，不得直接视为正式工程或覆盖 CubeMX 文件。当前正式工程已经接入安全应用骨架、三按钮启动门控、蜂鸣器、板载LSM6DS3TR-C、四轮速度PI、IMU角速度中环、相对航向角外环、单侧驱动小半径转向及堵转/IMU故障停车。定距离减速停车、闭环倒车、正式V1协议、通信与运动指令看门狗、低电压、IWDG、舵机、RDK视觉和完整任务状态机尚未完成。通信看门狗和低压保护完成前，正式应用持续撤销底盘运动许可，仍不是比赛固件。
 
 ## 当前已确认的硬件基线
 

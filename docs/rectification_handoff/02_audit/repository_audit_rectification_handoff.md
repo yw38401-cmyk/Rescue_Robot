@@ -1,5 +1,7 @@
 # 智能救援机器人仓库检查与整改交接
 
+> 状态提示（2026-08-19）：本文件保留2026-07审计问题及整改依据，不作为当前完成度清单。最新完成项、缺口和实施顺序请查看`../../current_development_status.md`；代码状态以正式`stm32_firmware/`为准。
+
 > 检查日期：2026-07-25
 > 仓库：`yw38401-cmyk/Rescue_Robot`
 > 当前本地分支：`codex/update-vehicle-design-and-cubemx`

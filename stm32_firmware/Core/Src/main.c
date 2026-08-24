@@ -19,15 +19,17 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "adc.h"
+#include "i2c.h"
 #include "tim.h"
 #include "usart.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-/* 机器人应用保持电机强制停车；UART 链路模块只用于本次诊断测试。 */
+/* 机器人应用持续强制停车；本次只运行板载IMU独立诊断。 */
 #include "robot_app.h"
-#include "uart_link_test.h"
+#include "chassis_controller.h"
+#include "onboard_imu_test.h"
 #include "buzzer_test.h"
 /* USER CODE END Includes */
 
@@ -100,7 +102,7 @@ int main(void)
   MX_TIM6_Init();
   MX_TIM8_Init();
   MX_UART4_Init();
-  MX_UART5_Init();
+  MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
   /*
    * 所有 CubeMX 外设初始化完成后再初始化机器人应用。
@@ -112,10 +114,10 @@ int main(void)
     Error_Handler();
   }
   /*
-   * 启动 UART4 单字节中断接收。失败时必须先停车，再进入错误处理。
-   * 该诊断模块只接受 0x70 PING 并回复 0x71 PONG，不开放运动命令。
+   * 板载IMU诊断只读取LSM6DS3TR-C并通过UART4异步发送遥测。
+   * 初始化失败时先停车；传感器身份或I2C运行故障由模块状态持续上报。
    */
-  if (UartLinkTest_Init() != HAL_OK)
+  if (OnboardImuTest_Init() != HAL_OK)
   {
     RobotApp_EmergencyStop();
     Error_Handler();
@@ -136,8 +138,8 @@ int main(void)
     /* USER CODE BEGIN 3 */
     /* 非阻塞周期任务：当前负责按钮、启动门控和持续安全停车。 */
     RobotApp_Task();
-    /* CRC 和帧解析在主循环完成，中断回调不执行耗时处理。 */
-    UartLinkTest_Task();
+    /* I2C读取和日志格式化在主循环完成，中断回调只更新UART发送状态。 */
+    OnboardImuTest_Task();
     BuzzerTest_Task();
   }
   /* USER CODE END 3 */
@@ -152,31 +154,37 @@ void SystemClock_Config(void)
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
 
-  /*
-   * UART4 单模块测试采用此前实板电机/编码器测试已能稳定启动的
-   * 16 MHz HSI。当前板上 HSE/PLL 尚未完成实物整改，诊断测试不依赖
-   * 高速主频；正式比赛固件恢复 PLL 前必须另行验证。
-   */
+  /** Configure the main internal regulator output voltage
+  */
   __HAL_RCC_PWR_CLK_ENABLE();
   __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
 
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_OFF;
+  /** Initializes the RCC Oscillators according to the specified parameters
+  * in the RCC_OscInitTypeDef structure.
+  */
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+  RCC_OscInitStruct.PLL.PLLM = 8;
+  RCC_OscInitStruct.PLL.PLLN = 336;
+  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
+  RCC_OscInitStruct.PLL.PLLQ = 7;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
   }
 
+  /** Initializes the CPU, AHB and APB buses clocks
+  */
   RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
-  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
-  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_0) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_5) != HAL_OK)
   {
     Error_Handler();
   }
@@ -184,23 +192,20 @@ void SystemClock_Config(void)
 
 /* USER CODE BEGIN 4 */
 
-/**
-  * UART HAL 全局回调只转发给诊断模块。模块内部先检查 UART4，
-  * UART5 等其他串口不会被误处理。
-  */
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-  UartLinkTest_OnRxComplete(huart);
+  /* ISR中只做M1/M3软件正交计数，不延时、不打印。 */
+  ChassisController_OnEncoderEdge(GPIO_Pin);
 }
 
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 {
-  UartLinkTest_OnTxComplete(huart);
+  OnboardImuTest_OnTxComplete(huart);
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
-  UartLinkTest_OnUartError(huart);
+  OnboardImuTest_OnUartError(huart);
 }
 
 /* USER CODE END 4 */
