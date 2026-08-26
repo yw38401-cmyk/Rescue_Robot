@@ -58,7 +58,7 @@ PAGE = """<!doctype html>
   <div id="alignment">等待目标和深度数据</div>
   <div class="note" id="performance">推理帧率 -- FPS，处理耗时 -- ms</div>
   <img src="/stream.mjpg" alt="等待相机画面……">
-  <div class="note">青色和橙色线是已标定的中心范围；只判断具有有效双目深度的最近可搬运物资，浅蓝危险物资和安全区不参与对准</div>
+  <div class="note">青色和橙色线之间是车辆对准区域；目标检测框至少90%位于该区域内才可对准，浅蓝危险物资和安全区不参与对准</div>
   <table><thead><tr><th>顺序</th><th>前向深度 Z</th><th>相机直线距离 R</th><th>有效深度点</th></tr></thead><tbody id="targets"><tr><td colspan="4">等待数据</td></tr></tbody></table>
   <script>
   async function refresh(){try{
@@ -674,6 +674,7 @@ class Yolov5CameraNode(Node):
         overlay = frame.copy()
         cv2.fillPoly(overlay, [polygon], (0, 150, 0))
         cv2.addWeighted(overlay, 0.16, frame, 0.84, 0.0, frame)
+
         left = polygon[:2].reshape((-1, 1, 2))
         right = polygon[2:][::-1].reshape((-1, 1, 2))
         cv2.polylines(frame, [left], False, (255, 220, 0), 3, cv2.LINE_AA)
@@ -710,15 +711,27 @@ class Yolov5CameraNode(Node):
         signed_distance = cv2.pointPolygonTest(
             polygon, (float(center_x), float(center_y)), True
         )
-        inside = signed_distance >= 0.0
+        box_polygon = np.asarray(
+            [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
+            dtype=np.float32,
+        )
+        intersection_area, _ = cv2.intersectConvexConvex(
+            polygon, box_polygon
+        )
+        box_area = max(1.0, float(x2 - x1) * float(y2 - y1))
+        box_inside_ratio = min(
+            1.0, max(0.0, float(intersection_area) / box_area)
+        )
+        inside = (
+            signed_distance >= 0.0
+            and box_inside_ratio >= self.args.align_box_inside_ratio
+        )
 
         if inside:
             self.aligned_frames += 1
         else:
             self.aligned_frames = 0
-            clear_distance = max(5.0, half_band_px * (self.args.align_clear_ratio - 1.0))
-            if signed_distance < -clear_distance:
-                self.alignment_active = False
+            self.alignment_active = False
 
         if self.aligned_frames >= self.args.align_confirm_frames:
             if not self.alignment_active:
@@ -734,19 +747,24 @@ class Yolov5CameraNode(Node):
             state = "aligned"
             message = (
                 f"已对准最近目标：{nearest['name']}  "
-                f"距离 {nearest['range']:.2f} m  偏差 {error_px:+.1f} px"
+                f"距离 {nearest['range']:.2f} m  偏差 {error_px:+.1f} px  "
+                f"框内覆盖 {box_inside_ratio * 100.0:.1f}%"
             )
         elif error_px < 0:
             state = "left"
             message = (
                 f"最近目标在中轴线左侧：{nearest['name']}  "
-                f"偏差 {error_px:+.1f} px"
+                f"偏差 {error_px:+.1f} px  "
+                f"框内覆盖 {box_inside_ratio * 100.0:.1f}% / 需 "
+                f"{self.args.align_box_inside_ratio * 100.0:.0f}%"
             )
         else:
             state = "right"
             message = (
                 f"最近目标在中轴线右侧：{nearest['name']}  "
-                f"偏差 {error_px:+.1f} px"
+                f"偏差 {error_px:+.1f} px  "
+                f"框内覆盖 {box_inside_ratio * 100.0:.1f}% / 需 "
+                f"{self.args.align_box_inside_ratio * 100.0:.0f}%"
             )
 
         result = {
@@ -761,6 +779,10 @@ class Yolov5CameraNode(Node):
             "axis_x": float(axis_x),
             "error_px": float(error_px),
             "tolerance_px": float(half_band_px),
+            "box_inside_ratio": float(box_inside_ratio),
+            "required_box_inside_ratio": float(
+                self.args.align_box_inside_ratio
+            ),
             "corridor_distance_px": float(signed_distance),
             "confirm_count": int(self.aligned_frames),
         }
@@ -1217,7 +1239,7 @@ def parse_args():
         default="/home/sunrise/gs132_web/vehicle_center_range_config.json",
     )
     parser.add_argument("--align-confirm-frames", type=int, default=2)
-    parser.add_argument("--align-clear-ratio", type=float, default=1.5)
+    parser.add_argument("--align-box-inside-ratio", type=float, default=0.90)
     parser.add_argument("--fx", type=float, default=234.5592382)
     parser.add_argument("--fy", type=float, default=234.5592382)
     parser.add_argument("--cx", type=float, default=321.7507877)
@@ -1262,8 +1284,8 @@ def main():
         raise ValueError("--foreground-percentile must be between 20 and 80")
     if args.align_confirm_frames < 1:
         raise ValueError("--align-confirm-frames must be at least 1")
-    if args.align_clear_ratio < 1.0:
-        raise ValueError("--align-clear-ratio must be at least 1.0")
+    if not 0.0 < args.align_box_inside_ratio <= 1.0:
+        raise ValueError("--align-box-inside-ratio must be in (0.0, 1.0]")
 
     frames = DistanceFrameStore()
     placeholder = np.zeros((360, 640, 3), dtype=np.uint8)
