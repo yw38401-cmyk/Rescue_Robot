@@ -586,6 +586,8 @@ class Yolov5CameraNode(Node):
         self.aligned_frames = 0
         self.alignment_active = False
         self.last_alignment_log = 0.0
+        self.angle_history = deque(maxlen=args.angle_window)
+        self.angle_target_name = None
 
         self.get_logger().info(f"Loading BPU model: {args.model}")
         loaded_models = dnn.load(args.model)
@@ -685,6 +687,8 @@ class Yolov5CameraNode(Node):
         if nearest is None:
             self.aligned_frames = 0
             self.alignment_active = False
+            self.angle_history.clear()
+            self.angle_target_name = None
             result = {
                 "state": "waiting",
                 "message": "等待YOLO目标和有效双目深度",
@@ -706,6 +710,15 @@ class Yolov5CameraNode(Node):
         axis_x_normalized = (left_x + right_x) / 2.0
         axis_x = axis_x_normalized * width
         error_px = center_x - axis_x
+        raw_angle_deg = math.degrees(math.atan2(error_px, self.args.fx))
+        if self.angle_target_name != nearest["name"]:
+            self.angle_history.clear()
+            self.angle_target_name = nearest["name"]
+        self.angle_history.append(raw_angle_deg)
+        angle_deg = float(np.median(np.asarray(self.angle_history)))
+        lateral_m = float(
+            nearest["z"] * math.tan(math.radians(angle_deg))
+        )
         half_band_px = abs(right_x - left_x) * width / 2.0
         polygon = self.corridor_polygon(width, height).astype(np.float32)
         signed_distance = cv2.pointPolygonTest(
@@ -747,14 +760,15 @@ class Yolov5CameraNode(Node):
             state = "aligned"
             message = (
                 f"已对准最近目标：{nearest['name']}  "
-                f"距离 {nearest['range']:.2f} m  偏差 {error_px:+.1f} px  "
+                f"距离 {nearest['range']:.2f} m  角度 {angle_deg:+.1f}°  "
+                f"偏差 {error_px:+.1f} px  "
                 f"框内覆盖 {box_inside_ratio * 100.0:.1f}%"
             )
         elif error_px < 0:
             state = "left"
             message = (
                 f"最近目标在中轴线左侧：{nearest['name']}  "
-                f"偏差 {error_px:+.1f} px  "
+                f"角度 {angle_deg:+.1f}°  偏差 {error_px:+.1f} px  "
                 f"框内覆盖 {box_inside_ratio * 100.0:.1f}% / 需 "
                 f"{self.args.align_box_inside_ratio * 100.0:.0f}%"
             )
@@ -762,7 +776,7 @@ class Yolov5CameraNode(Node):
             state = "right"
             message = (
                 f"最近目标在中轴线右侧：{nearest['name']}  "
-                f"偏差 {error_px:+.1f} px  "
+                f"角度 {angle_deg:+.1f}°  偏差 {error_px:+.1f} px  "
                 f"框内覆盖 {box_inside_ratio * 100.0:.1f}% / 需 "
                 f"{self.args.align_box_inside_ratio * 100.0:.0f}%"
             )
@@ -778,6 +792,9 @@ class Yolov5CameraNode(Node):
             "center_y": float(center_y),
             "axis_x": float(axis_x),
             "error_px": float(error_px),
+            "raw_angle_deg": float(raw_angle_deg),
+            "angle_deg": float(angle_deg),
+            "lateral_m": float(lateral_m),
             "tolerance_px": float(half_band_px),
             "box_inside_ratio": float(box_inside_ratio),
             "required_box_inside_ratio": float(
@@ -1229,6 +1246,7 @@ def parse_args():
     )
     parser.add_argument("--align-confirm-frames", type=int, default=2)
     parser.add_argument("--align-box-inside-ratio", type=float, default=0.90)
+    parser.add_argument("--angle-window", type=int, default=5)
     parser.add_argument("--fx", type=float, default=234.5592382)
     parser.add_argument("--fy", type=float, default=234.5592382)
     parser.add_argument("--cx", type=float, default=321.7507877)
@@ -1275,6 +1293,8 @@ def main():
         raise ValueError("--align-confirm-frames must be at least 1")
     if not 0.0 < args.align_box_inside_ratio <= 1.0:
         raise ValueError("--align-box-inside-ratio must be in (0.0, 1.0]")
+    if not 1 <= args.angle_window <= 30:
+        raise ValueError("--angle-window must be between 1 and 30")
 
     frames = DistanceFrameStore()
     placeholder = np.zeros((360, 640, 3), dtype=np.uint8)

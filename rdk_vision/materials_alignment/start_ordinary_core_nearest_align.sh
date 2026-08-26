@@ -4,6 +4,7 @@ set -Eeo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source /opt/tros/humble/setup.bash
 
+APP_SCRIPT="${APP_SCRIPT:-$SCRIPT_DIR/ordinary_core_nearest_align_web.py}"
 PORT="${PORT:-8086}"
 FPS="${FPS:-10.0}"
 TEMP_STOP_MILLIC="${TEMP_STOP_MILLIC:-82000}"
@@ -15,6 +16,7 @@ DEPTH_TARGETS="${DEPTH_TARGETS:-1}"
 CENTER_CONFIG="${CENTER_CONFIG:-$SCRIPT_DIR/vehicle_center_range_config.json}"
 ALIGN_CONFIRM_FRAMES="${ALIGN_CONFIRM_FRAMES:-2}"
 ALIGN_BOX_INSIDE_RATIO="${ALIGN_BOX_INSIDE_RATIO:-0.90}"
+ANGLE_WINDOW="${ANGLE_WINDOW:-5}"
 FX="${FX:-234.5592382}"
 FY="${FY:-234.5592382}"
 CX="${CX:-321.7507877}"
@@ -55,7 +57,12 @@ if [[ ! -f "$CENTER_CONFIG" ]]; then
   exit 1
 fi
 
-python3 -m py_compile "$SCRIPT_DIR/ordinary_core_nearest_align_web.py"
+if [[ ! -f "$APP_SCRIPT" ]]; then
+  echo "Vision application not found: $APP_SCRIPT" >&2
+  exit 1
+fi
+
+python3 -m py_compile "$APP_SCRIPT"
 
 ros2 launch hobot_stereonet stereonet_model_web_visual_v2.4_int16.launch.py \
   use_mipi_cam:=True stereonet_pub_web:=False \
@@ -78,12 +85,13 @@ if ! pgrep -x mipi_cam >/dev/null 2>&1; then
   exit 1
 fi
 
-python3 -u "$SCRIPT_DIR/ordinary_core_nearest_align_web.py" \
+python3 -u "$APP_SCRIPT" \
   --model "$MODEL" --score "$SCORE" --nms "$NMS" \
   --max-fps "$MAX_FPS" --depth-targets "$DEPTH_TARGETS" \
   --center-config "$CENTER_CONFIG" \
   --align-confirm-frames "$ALIGN_CONFIRM_FRAMES" \
   --align-box-inside-ratio "$ALIGN_BOX_INSIDE_RATIO" \
+  --angle-window "$ANGLE_WINDOW" \
   --port "$PORT" --fx "$FX" --fy "$FY" --cx "$CX" --cy "$CY" &
 APP_PID=$!
 

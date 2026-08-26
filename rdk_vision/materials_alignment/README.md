@@ -17,6 +17,8 @@
 
 - `ordinary_core_nearest_align_web.py`：识别、深度、目标选择、对准判断和网页服务。
 - `start_ordinary_core_nearest_align.sh`：一键启动 StereoNet 和主程序，包含温度保护。
+- `ordinary_core_static_angle_web.py`：静止物块相对车身中轴角度、距离和横向偏移测试页面。
+- `start_ordinary_core_static_angle.sh`：一键启动静止角度测试，默认端口8088。
 - `vehicle_center_range_web.py`：在网页上通过四个任意控制点标定左右中心边界。
 - `start_vehicle_center_range_web.sh`：启动中心范围标定工具。
 - `camera_web.py`：ROS 图像订阅与网页 MJPEG 共用组件。
@@ -32,6 +34,8 @@ ssh sunrise@10.62.87.204 "mkdir -p /home/sunrise/gs132_web/models"
 
 scp .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
     .\rdk_vision\materials_alignment\start_ordinary_core_nearest_align.sh `
+    .\rdk_vision\materials_alignment\ordinary_core_static_angle_web.py `
+    .\rdk_vision\materials_alignment\start_ordinary_core_static_angle.sh `
     .\rdk_vision\materials_alignment\vehicle_center_range_web.py `
     .\rdk_vision\materials_alignment\start_vehicle_center_range_web.sh `
     .\rdk_vision\materials_alignment\camera_web.py `
@@ -113,6 +117,30 @@ sudo env FPS=10.0 ALIGN_CONFIRM_FRAMES=2 ALIGN_BOX_INSIDE_RATIO=0.90 SCORE=0.20 
 ```
 
 `ALIGN_BOX_INSIDE_RATIO`越大越严格，允许范围为`0～1`。默认`0.90`表示检测框面积至少90%必须位于青色和橙色边界之间。
+
+## 启动静止物块角度测试
+
+该测试复用相同YOLO模型、StereoNet深度和`vehicle_center_range_config.json`。角度以人工标定的车辆中轴线为`0°`，左侧为负、右侧为正；默认取最近5帧角度中值。
+
+```bash
+cd /home/sunrise/gs132_web
+chmod +x start_ordinary_core_static_angle.sh
+sudo ./start_ordinary_core_static_angle.sh
+```
+
+电脑浏览器打开：
+
+```text
+http://10.62.87.204:8088
+```
+
+页面显示最近物块的相对角度、直线距离、估算横向偏移和检测框区域覆盖率。可用`ANGLE_WINDOW`调整中值窗口，例如：
+
+```bash
+sudo env ANGLE_WINDOW=7 ./start_ordinary_core_static_angle.sh
+```
+
+该角度是基于当前校正画面、手工车辆中轴线和`fx`计算的静态视觉偏角，不是经过转台或全外参标定的绝对测角结果。
 
 ## 停止与故障处理
 
