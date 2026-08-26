@@ -24,12 +24,13 @@ class FakeGateway:
     def __init__(self, mode: str) -> None:
         self.mode = mode
         self.actuator_calls = []
+        self.cancel_calls = 0
 
     def send_actuator(self, *values):
         self.actuator_calls.append(values)
 
     def cancel(self):
-        pass
+        self.cancel_calls += 1
 
     def receive_available(self):
         return []
@@ -243,6 +244,17 @@ class DiagnosticProfileTests(unittest.TestCase):
             session.apply_ui_message({
                 "type": "command", "seq": 1, "linear_mm_s": 1,
                 "angular_ddeg_s": 0, "deadman": True}, 1.0)
+
+    def test_remote_release_immediately_cancels_gateway_motion(self):
+        gateway = FakeGateway("remote")
+        session = RemoteUiSession(gateway, "12345678", "all")
+        session.linear = 300
+        session.deadman = True
+        self.assertEqual(session.apply_ui_message({
+            "type": "release", "seq": 1}, 1.0), "release")
+        self.assertEqual(gateway.cancel_calls, 1)
+        self.assertEqual(session.linear, 0)
+        self.assertFalse(session.deadman)
 
 
 if __name__ == "__main__":
