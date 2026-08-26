@@ -1,11 +1,11 @@
 # 四轮速度P环 + 板载IMU高频窗口测试
 
 > 2026-08-26收口说明：本目录中的Mode78～128属于65 mm轮调参历史，
-> 不再作为正式固件入口。最终参数已经迁入`../../stm32_firmware/`，现场只保留
-> `hardware_rollback/`中的三份最后通过HEX和`docs/`实车证据。旧宏测试源码、
-> Keil工程和专用主机测试已压缩到
-> `../../saved_versions/archives/legacy_motor_pid_modes_20260826.zip`后从当前树删除；
-> 禁止恢复后继续在原4600余行的`motor_four_speed_pid.c`上叠加新Mode。
+> 不再作为正式固件入口。最终参数已经迁入`../../stm32_firmware/`，
+> `hardware_rollback/`和`docs/`保存现场回退说明与实车证据。旧宏测试源码、
+> Keil工程和专用主机测试只作历史追溯；本机另有
+> `../../saved_versions/archives/legacy_motor_pid_modes_20260826.zip`恢复副本。
+> 禁止继续在原4600余行的`motor_four_speed_pid.c`上叠加新Mode。
 
 # 2026-08-26 Mode119右90°停800 ms左90°镜像测试
 
