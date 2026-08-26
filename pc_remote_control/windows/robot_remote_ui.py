@@ -403,13 +403,17 @@ class RobotRemoteUi:
         linear, angular, deadman = self.desired_command()
         if not self.authenticated or self.stm32_state != "5":
             linear, angular, deadman = 0, 0, False
-        self.push_command(linear, angular, deadman)
+        if not deadman and self.client and self.client.is_alive():
+            self.client.release()
+        else:
+            self.push_command(linear, angular, deadman)
 
     def on_focus_out(self, _event: tk.Event) -> None:
         self.cancel_pending_key_releases()
         self.keys.clear()
         self.mouse_control = None
-        self.push_command(0, 0, False)
+        if self.client and self.client.is_alive():
+            self.client.release()
 
     def mouse_press(self, action: str) -> None:
         if not self.authenticated:
@@ -418,7 +422,8 @@ class RobotRemoteUi:
 
     def mouse_release(self) -> None:
         self.mouse_control = None
-        self.push_command(0, 0, False)
+        if self.client and self.client.is_alive():
+            self.client.release()
 
     def desired_command(self) -> tuple[int, int, bool]:
         speed = int(self.speed.get())
@@ -490,7 +495,8 @@ class RobotRemoteUi:
         self.cancel_pending_key_releases()
         self.keys.clear()
         self.mouse_control = None
-        self.push_command(0, 0, False)
+        if self.client and self.client.is_alive():
+            self.client.release()
         self.safety_text.set("已发送普通停车；通信与安全保护继续运行。")
 
     def can_send_servo_command(self, require_confirmation: bool = True) -> bool:

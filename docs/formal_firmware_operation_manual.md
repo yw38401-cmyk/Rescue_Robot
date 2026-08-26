@@ -127,7 +127,7 @@ powershell -ExecutionPolicy Bypass -File `
 1. UI认证成功并持续显示V1遥测。
 2. `robot-mode remote`使网关直接在周期心跳中声明remote模式，不存在第二层遥控许可；PB3/PB4/PB5不参与电脑遥控。
 3. 等待UI显示`state=5`。
-4. 只有`state=5`才允许按住W/S/A/D；UI、remote客户端和网关均每20 ms刷新保持命令，全部松键、窗口失焦或断开均立即发送零速，STM32收到后当周期四PWM清零。模式退出或心跳超时会撤销运动门。
+4. 只有`state=5`才允许按住W/S/A/D；UI、remote客户端和网关均每20 ms刷新保持命令，全部松键、窗口失焦或断开使用高优先级`release→cancel`零速路径，网关最多再等一个20 ms UART周期，STM32收到后当周期四PWM清零。模式退出或心跳超时会撤销运动门。
 
 比赛自主模式仍保留PB4/PB5选阵营和PB3启动，不受remote旁路影响。
 
