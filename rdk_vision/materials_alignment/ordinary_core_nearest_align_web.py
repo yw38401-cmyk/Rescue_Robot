@@ -1140,17 +1140,6 @@ class Yolov5CameraNode(Node):
             alignment["fps"] = float(self.smoothed_fps)
             alignment["processing_ms"] = float(processing_ms)
             self.frames.update_alignment(alignment)
-            cv2.rectangle(frame, (8, 66), (310, 101), (0, 0, 0), thickness=-1)
-            cv2.putText(
-                frame,
-                f"YOLO+DEPTH {self.smoothed_fps:.1f} FPS  {processing_ms:.0f} ms",
-                (15, 91),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.57,
-                (0, 255, 255),
-                2,
-                cv2.LINE_AA,
-            )
             ok, encoded = cv2.imencode(
                 ".jpg",
                 frame,
