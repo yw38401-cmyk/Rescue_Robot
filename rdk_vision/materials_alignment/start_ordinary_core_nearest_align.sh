@@ -15,7 +15,7 @@ MAX_FPS="${MAX_FPS:-15}"
 DEPTH_TARGETS="${DEPTH_TARGETS:-1}"
 CENTER_CONFIG="${CENTER_CONFIG:-$SCRIPT_DIR/vehicle_center_range_config.json}"
 ALIGN_CONFIRM_FRAMES="${ALIGN_CONFIRM_FRAMES:-2}"
-ALIGN_BOX_INSIDE_RATIO="${ALIGN_BOX_INSIDE_RATIO:-0.90}"
+ALIGN_ANGLE_DEG="${ALIGN_ANGLE_DEG:-2.0}"
 ANGLE_WINDOW="${ANGLE_WINDOW:-5}"
 FX="${FX:-234.5592382}"
 FY="${FY:-234.5592382}"
@@ -90,7 +90,7 @@ python3 -u "$APP_SCRIPT" \
   --max-fps "$MAX_FPS" --depth-targets "$DEPTH_TARGETS" \
   --center-config "$CENTER_CONFIG" \
   --align-confirm-frames "$ALIGN_CONFIRM_FRAMES" \
-  --align-box-inside-ratio "$ALIGN_BOX_INSIDE_RATIO" \
+  --align-angle-deg "$ALIGN_ANGLE_DEG" \
   --angle-window "$ANGLE_WINDOW" \
   --port "$PORT" --fx "$FX" --fy "$FY" --cx "$CX" --cy "$CY" &
 APP_PID=$!
@@ -117,5 +117,5 @@ WATCH_PID=$!
 echo "Nearest-target alignment: http://<RDK-IP>:$PORT"
 echo "Camera rate: $FPS FPS; center config: $CENTER_CONFIG"
 echo "Materials: ordinary, core, lightblue danger, casualty (safe zone ignored)"
-echo "Confirm frames: $ALIGN_CONFIRM_FRAMES; required box coverage: ${ALIGN_BOX_INSIDE_RATIO}; thermal stop: $((TEMP_STOP_MILLIC / 1000))C"
+echo "Confirm frames: $ALIGN_CONFIRM_FRAMES; angle tolerance: +/-${ALIGN_ANGLE_DEG} deg; thermal stop: $((TEMP_STOP_MILLIC / 1000))C"
 wait -n "$STEREO_PID" "$APP_PID" "$WATCH_PID"
