@@ -1,0 +1,128 @@
+# 最近物资识别与中心范围对准
+
+## 功能
+
+该程序在 RDK X5 3.4.1 上完成以下处理：
+
+1. 通过 132GS 双目相机和 StereoNet 获取左目图像及深度。
+2. 使用四类别 YOLOv5 BPU 模型识别普通物资、核心物资、伤员和安全区。
+3. 使用 HSV 颜色规则把浅蓝色正方体标为危险目标，并从可搬运目标中排除。
+4. 排除安全区，只在具有有效深度的可搬运物资中选择最近目标。
+5. 将目标底部中心与人工标定的两条中心边界比较。
+6. 连续两帧进入中心范围后显示“已对准”，用于后续电控停车逻辑联调。
+
+当前程序不会发送电机命令，也不会直接控制 PWM。
+
+## 文件
+
+- `ordinary_core_nearest_align_web.py`：识别、深度、目标选择、对准判断和网页服务。
+- `start_ordinary_core_nearest_align.sh`：一键启动 StereoNet 和主程序，包含温度保护。
+- `vehicle_center_range_web.py`：在网页上通过四个任意控制点标定左右中心边界。
+- `start_vehicle_center_range_web.sh`：启动中心范围标定工具。
+- `camera_web.py`：ROS 图像订阅与网页 MJPEG 共用组件。
+- `config/vehicle_center_range_config.example.json`：中心范围示例；不是实车标定结果。
+- `models/README.md`：模型放置规则。
+
+## RDK 部署
+
+下面命令在 Windows PowerShell 执行，RDK 当前地址为 `10.62.87.204`：
+
+```powershell
+ssh sunrise@10.62.87.204 "mkdir -p /home/sunrise/gs132_web/models"
+
+scp .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
+    .\rdk_vision\materials_alignment\start_ordinary_core_nearest_align.sh `
+    .\rdk_vision\materials_alignment\vehicle_center_range_web.py `
+    .\rdk_vision\materials_alignment\start_vehicle_center_range_web.sh `
+    .\rdk_vision\materials_alignment\camera_web.py `
+    sunrise@10.62.87.204:/home/sunrise/gs132_web/
+```
+
+首次部署示例配置时执行：
+
+```powershell
+scp .\rdk_vision\materials_alignment\config\vehicle_center_range_config.example.json `
+    sunrise@10.62.87.204:/home/sunrise/gs132_web/vehicle_center_range_config.json
+```
+
+如果 RDK 上已有经过实车标定的 `vehicle_center_range_config.json`，不要执行上一条覆盖命令。
+
+模型不纳入 Git。如果 RDK 上还没有该模型，请从模型实际保存位置另行复制。例如：
+
+```powershell
+scp .\competition_four_classes_yolov5s_v1_640x640_nv12.bin `
+    sunrise@10.62.87.204:/home/sunrise/gs132_web/models/
+```
+
+请先在保存模型的本机目录中执行这条命令。RDK 上已存在并通过 `hrt_model_exec model_info` 检查时无需重复上传。
+
+## 启动中心范围标定
+
+登录 RDK 后：
+
+```bash
+cd /home/sunrise/gs132_web
+chmod +x start_vehicle_center_range_web.sh start_ordinary_core_nearest_align.sh
+sudo ./start_vehicle_center_range_web.sh
+```
+
+电脑浏览器打开：
+
+```text
+http://10.62.87.204:8087
+```
+
+拖动 `L1/L2` 和 `R1/R2` 四个点，使两条边界覆盖小车中轴线上摆放的物资。参数会保存到：
+
+```text
+/home/sunrise/gs132_web/vehicle_center_range_config.json
+```
+
+标定结束后按 `Ctrl+C`。
+
+## 启动最近目标对准程序
+
+确保没有其他程序占用 MIPI 相机或 StereoNet，然后执行：
+
+```bash
+cd /home/sunrise/gs132_web
+sudo ./start_ordinary_core_nearest_align.sh
+```
+
+电脑浏览器打开：
+
+```text
+http://10.62.87.204:8086
+```
+
+当前默认值：
+
+- StereoNet 相机帧率：`10.0 FPS`
+- 连续对准确认：`2` 帧
+- YOLO 分数阈值：`0.25`
+- 温度停止阈值：`82 °C`
+- 深度目标数量：最近 `1` 个
+
+可临时覆盖参数，例如：
+
+```bash
+sudo env FPS=10.0 ALIGN_CONFIRM_FRAMES=2 SCORE=0.20 \
+  ./start_ordinary_core_nearest_align.sh
+```
+
+## 停止与故障处理
+
+- 正常停止：在启动终端按 `Ctrl+C`。
+- 若提示相机或 StereoNet 已运行，先停止此前启动的视觉程序，不要并行抢占 MIPI 主机。
+- 网页无画面时，先确认启动终端仍持续收到相机帧，再检查 `8086` 端口和电脑到 RDK 的网络。
+- 温度达到默认 `82 °C` 时，启动脚本会终止主程序和 StereoNet。
+- 对准提醒尚未接入电控；实车联调前必须先定义并验证协议、超时和停车策略。
+
+## 后续电控接口边界
+
+后续可把 `alignment.json` 中的 `state/message` 或程序内部对准状态映射为协议化事件，但不得直接把网页状态等同于电机执行命令。正式联调必须满足：
+
+1. RDK 输出带版本、序号和 CRC 的协议帧。
+2. STM32 对通信和运动命令分别设置超时。
+3. 视觉目标丢失或进程退出时，STM32 自动停车。
+4. STM32 保留速度限幅、急停和故障锁止的最终控制权。

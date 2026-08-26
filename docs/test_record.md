@@ -1122,3 +1122,10 @@
 - 电脑遥控资产从底盘测试目录迁至项目根目录`pc_remote_control/`：Windows UI、RDK桥、systemd模板、README及口令提示启动脚本集中管理；固件实时控制仍保留在STM32测试工程。RDK实际ExecStart已切到`/home/sunrise/pc_remote_control/pc_remote_bridge.py`。
 - Keil ARMCC5构建0 Error、0 Warning，Code 26668、RO-data 1744、RW-data 428、ZI-data 4412；新HEX SHA-256为`F206344DC1AB9FBD8E1B0C6CAAB6A2DCA733E208684442E4D0959ABF6E9AF40D`。第一次多行SSH命令只回显未执行，曾误烧旧`F270...`并再次触发`state=6`；随后逐条核对旧/新远端哈希、原子替换并重烧，新HEX完成`Programming Finished`、`Verified OK`和`Resetting Target`。
 - 最终RDK服务`active`、PID4170、`NRestarts=0`、8765监听，Windows新目录UI PID43824正常响应且TCP连通。零速遥测为`state=2,mode=72,phase=340,imu=2,link=1,lfault=0,vreq=0,wreq=0,tl=0,tr=0,p1=p2=p3=p4=0`。无架空条件，修正版尚未由Codex发送非零运动命令。
+
+## 2026-08-27 RDK最近物资中心范围对准程序入库
+
+- 将已在RDK X5 3.4.1和132GS双目相机上迭代的物资视觉程序加入`rdk_vision/materials_alignment/`：四类别YOLOv5 BPU推理、浅蓝危险物资排除、StereoNet深度、最近可搬运目标选择、人工双边界中心范围及网页状态显示。
+- 默认StereoNet采集率为10 FPS，对准连续确认帧数为2；网页显示实际处理FPS和单帧耗时。模型`.bin`和实车中心范围配置不纳入Git，避免提交大文件或用示例参数覆盖实车标定。
+- 本机静态检查通过：3个Python文件`py_compile`通过，2个Shell启动脚本`bash -n`通过，`git diff --check`通过；仓库视觉目录未发现`.bin`、Windows绝对代码路径或私钥特征。
+- 实车已有用户侧画面、目标识别、深度及对准逻辑调试基础，但本次入库后未重新执行完整RDK端回归。程序当前不发送UART4运动命令，不直接控制PWM；视觉到电控的协议、看门狗和安全停车联调仍待完成。

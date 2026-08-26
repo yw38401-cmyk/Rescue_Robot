@@ -1,0 +1,1308 @@
+#!/usr/bin/env python3
+"""Select the nearest YOLO target and report vehicle-centerline alignment."""
+
+import argparse
+import csv
+import json
+import math
+import os
+import signal
+import threading
+import time
+from collections import deque
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import cv2
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import (
+    DurabilityPolicy,
+    HistoryPolicy,
+    QoSProfile,
+    ReliabilityPolicy,
+    qos_profile_sensor_data,
+)
+from sensor_msgs.msg import Image
+
+try:
+    from hobot_dnn import pyeasy_dnn as dnn
+except ImportError:
+    from hobot_dnn_rdkx5 import pyeasy_dnn as dnn
+
+from camera_web import CameraSubscriber, FrameStore
+
+
+PAGE = """<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>最近物资中轴线对准</title>
+  <style>
+    html,body{margin:0;min-height:100%;background:#111;color:#eee;font-family:sans-serif}
+    main{width:min(98vw,1700px);margin:auto;padding:10px;text-align:center}
+    h1{font-size:20px;font-weight:500;margin:5px}.note{color:#aaa;margin:5px 0 9px}
+    img{display:block;width:100%;height:auto;margin:auto;background:#000}
+    .legend{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin:8px}.dot{display:inline-block;width:12px;height:12px;border:2px solid;margin-right:5px;vertical-align:-1px}
+    #alignment{font-size:24px;font-weight:700;padding:10px;margin:8px 0;border-radius:8px;background:#292929;color:#ddd}
+    #alignment.aligned{background:#087a36;color:#fff}#alignment.left,#alignment.right{background:#6b5200;color:#fff}
+    table{width:100%;border-collapse:collapse;margin-top:8px;background:#181818}th,td{padding:7px;border:1px solid #333}th{color:#aaa}
+  </style>
+</head>
+<body><main>
+  <h1>RDK X5 · GS130W · 最近物资中轴线对准</h1>
+  <div class="legend"><span><i class="dot" style="border-color:#00dc00"></i>普通</span><span><i class="dot" style="border-color:#ff7800"></i>核心/伤员</span><span><i class="dot" style="border-color:#ff0000"></i>危险</span><span><i class="dot" style="border-color:#ffff00"></i>待确认</span></div>
+  <div id="alignment">等待目标和深度数据</div>
+  <div class="note" id="performance">推理帧率 -- FPS，处理耗时 -- ms</div>
+  <img src="/stream.mjpg" alt="等待相机画面……">
+  <div class="note">青色和橙色线是已标定的中心范围；只判断具有有效双目深度的最近可搬运物资，浅蓝危险物资和安全区不参与对准</div>
+  <table><thead><tr><th>顺序</th><th>前向深度 Z</th><th>相机直线距离 R</th><th>有效深度点</th></tr></thead><tbody id="targets"><tr><td colspan="4">等待数据</td></tr></tbody></table>
+  <script>
+  async function refresh(){try{
+    const [d,a]=await Promise.all([
+      fetch('/targets.json',{cache:'no-store'}).then(r=>r.json()),
+      fetch('/alignment.json',{cache:'no-store'}).then(r=>r.json())
+    ]);
+    document.getElementById('targets').innerHTML=d.length?d.map(x=>`<tr><td>#${x.rank}</td><td>${x.z.toFixed(2)} m</td><td>${x.range.toFixed(2)} m</td><td>${x.samples}</td></tr>`).join(''):'<tr><td colspan="4">当前没有有效目标距离</td></tr>';
+    const e=document.getElementById('alignment');e.className=a.state||'';e.textContent=a.message||'等待目标和深度数据';
+    document.getElementById('performance').textContent=`推理帧率 ${(a.fps||0).toFixed(1)} FPS，处理耗时 ${(a.processing_ms||0).toFixed(1)} ms`;
+  }catch(e){}}
+  setInterval(refresh,300);refresh();
+  </script>
+</main></body></html>""".encode("utf-8")
+
+
+class DistanceFrameStore(FrameStore):
+    def __init__(self):
+        super().__init__()
+        self.targets = []
+        self.alignment = {
+            "state": "waiting",
+            "message": "等待目标和深度数据",
+        }
+
+    def update_targets(self, targets):
+        with self.condition:
+            self.targets = targets
+
+    def target_snapshot(self):
+        with self.condition:
+            return list(self.targets)
+
+    def update_alignment(self, alignment):
+        with self.condition:
+            self.alignment = dict(alignment)
+
+    def alignment_snapshot(self):
+        with self.condition:
+            return dict(self.alignment)
+
+
+def make_clean_handler(frames, page):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(page)
+                return
+            if self.path == "/targets.json":
+                content = json.dumps(
+                    frames.target_snapshot(), separators=(",", ":")
+                ).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(content)
+                return
+            if self.path == "/alignment.json":
+                content = json.dumps(
+                    frames.alignment_snapshot(),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(content)
+                return
+            if self.path == "/stream.mjpg":
+                self.send_response(HTTPStatus.OK)
+                self.send_header(
+                    "Content-Type", "multipart/x-mixed-replace; boundary=frame"
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                sequence = -1
+                try:
+                    while True:
+                        sequence, jpeg = frames.wait_next(sequence)
+                        if jpeg is None:
+                            continue
+                        self.wfile.write(
+                            b"--frame\r\nContent-Type: image/jpeg\r\n"
+                        )
+                        self.wfile.write(
+                            f"Content-Length: {len(jpeg)}\r\n\r\n".encode("ascii")
+                        )
+                        self.wfile.write(jpeg + b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+            self.send_error(HTTPStatus.NOT_FOUND)
+
+        def log_message(self, _format, *_args):
+            return
+
+    return Handler
+
+
+def load_center_config(path):
+    """Load the two-line corridor saved by vehicle_center_range_web."""
+    config_path = Path(path).expanduser().resolve()
+    values = json.loads(config_path.read_text(encoding="utf-8"))
+    config = {}
+    for side in ("left", "right"):
+        points = values[side]
+        if not isinstance(points, list) or len(points) != 2:
+            raise ValueError(f"{side} must contain exactly two points")
+        config[side] = []
+        for point in points:
+            x = float(point["x"])
+            y = float(point["y"])
+            if not np.isfinite(x) or not np.isfinite(y):
+                raise ValueError("corridor point contains a non-finite value")
+            if not 0.0 <= x <= 1.0 or not 0.0 <= y <= 1.0:
+                raise ValueError("corridor point coordinates must be in [0, 1]")
+            config[side].append({"x": x, "y": y})
+    return config_path, config
+
+
+# Class order and anchors from
+# competition_four_classes_yolov5s_v1_rdk_raw.metadata.txt.
+CLASS_NAMES = (
+    "ordinary_green_cube",
+    "core_black_triangular_pyramid",
+    "casualty_orange_cuboid",
+    "safe_zone",
+)
+CLASS_COLORS = (
+    (0, 220, 0),
+    (0, 120, 255),
+    (0, 0, 255),
+    (220, 70, 220),
+)
+NUM_CLASSES = len(CLASS_NAMES)
+HEAD_CHANNELS = 3 * (5 + NUM_CLASSES)
+
+MATERIAL_NAMES = (
+    "ordinary_green_cube",
+    "core_black_triangular_pyramid",
+    "DANGER_lightblue_cube",
+    "casualty_orange_cuboid",
+)
+MATERIAL_COLORS = (
+    (0, 220, 0),
+    (0, 120, 255),
+    (255, 200, 0),
+    (0, 0, 255),
+)
+COLOR_TO_MATERIAL_ID = {
+    "green": 0,
+    "black": 1,
+    "lightblue": 2,
+    "orange": 3,
+}
+
+ANCHORS = np.asarray(
+    [
+        [[10.0, 13.0], [16.0, 30.0], [33.0, 23.0]],
+        [[30.0, 61.0], [62.0, 45.0], [59.0, 119.0]],
+        [[116.0, 90.0], [156.0, 198.0], [373.0, 326.0]],
+    ],
+    dtype=np.float32,
+)
+
+
+# OpenCV HSV thresholds. Tune this block using actual 132GS camera frames.
+# OpenCV hue range is 0..179; saturation/value ranges are 0..255.
+GREEN_HSV_LOWER = np.array([35, 55, 35], dtype=np.uint8)
+GREEN_HSV_UPPER = np.array([84, 255, 255], dtype=np.uint8)
+LIGHTBLUE_HSV_LOWER = np.array([85, 35, 55], dtype=np.uint8)
+LIGHTBLUE_HSV_UPPER = np.array([115, 255, 255], dtype=np.uint8)
+BLACK_HSV_LOWER = np.array([0, 0, 0], dtype=np.uint8)
+BLACK_HSV_UPPER = np.array([179, 255, 80], dtype=np.uint8)
+ORANGE_HSV_LOWER = np.array([0, 80, 55], dtype=np.uint8)
+ORANGE_HSV_UPPER = np.array([25, 255, 255], dtype=np.uint8)
+ORANGE_RED_HSV_LOWER = np.array([170, 80, 55], dtype=np.uint8)
+ORANGE_RED_HSV_UPPER = np.array([179, 255, 255], dtype=np.uint8)
+
+# Minimum fraction of matching pixels inside the inner part of a YOLO box.
+GREEN_MIN_RATIO = 0.18
+LIGHTBLUE_MIN_RATIO = 0.18
+BLACK_MIN_RATIO = 0.25
+ORANGE_MIN_RATIO = 0.18
+COLOR_DOMINANCE_RATIO = 1.35
+COLOR_ROI_MARGIN_RATIO = 0.12
+COLOR_MIN_ROI_SIDE = 8
+
+
+def get_hw(properties):
+    if properties.layout == "NCHW":
+        return int(properties.shape[2]), int(properties.shape[3])
+    return int(properties.shape[1]), int(properties.shape[2])
+
+
+def bgr_to_nv12(image):
+    """Convert an even-sized BGR image into a flat NV12 uint8 array."""
+    height, width = image.shape[:2]
+    if height % 2 or width % 2:
+        raise ValueError(f"NV12 requires even dimensions, got {width}x{height}")
+    area = height * width
+    yuv420p = cv2.cvtColor(image, cv2.COLOR_BGR2YUV_I420).reshape(
+        area * 3 // 2
+    )
+    nv12 = np.empty_like(yuv420p)
+    nv12[:area] = yuv420p[:area]
+    uv_planar = yuv420p[area:].reshape(2, area // 4)
+    nv12[area:] = uv_planar.transpose(1, 0).reshape(area // 2)
+    return np.ascontiguousarray(nv12)
+
+
+def letterbox(image, new_shape, color=(114, 114, 114)):
+    """YOLOv5-compatible aspect-ratio resize and symmetric padding."""
+    source_height, source_width = image.shape[:2]
+    target_height, target_width = new_shape
+    ratio = min(
+        target_width / float(source_width),
+        target_height / float(source_height),
+    )
+    resized_width = int(round(source_width * ratio))
+    resized_height = int(round(source_height * ratio))
+
+    if (resized_width, resized_height) != (source_width, source_height):
+        resized = cv2.resize(
+            image,
+            (resized_width, resized_height),
+            interpolation=cv2.INTER_LINEAR,
+        )
+    else:
+        resized = image
+
+    width_padding = target_width - resized_width
+    height_padding = target_height - resized_height
+    left = int(round(width_padding / 2.0 - 0.1))
+    right = int(round(width_padding / 2.0 + 0.1))
+    top = int(round(height_padding / 2.0 - 0.1))
+    bottom = int(round(height_padding / 2.0 + 0.1))
+    padded = cv2.copyMakeBorder(
+        resized,
+        top,
+        bottom,
+        left,
+        right,
+        cv2.BORDER_CONSTANT,
+        value=color,
+    )
+    if padded.shape[:2] != (target_height, target_width):
+        raise ValueError(
+            f"letterbox produced {padded.shape[1]}x{padded.shape[0]}, "
+            f"expected {target_width}x{target_height}"
+        )
+    return np.ascontiguousarray(padded), ratio, (left, top)
+
+
+def classify_box_color(frame, x1, y1, x2, y2):
+    """Classify the inner part of a YOLO box as green, light-blue or black."""
+    box_width = x2 - x1
+    box_height = y2 - y1
+    margin_x = int(round(box_width * COLOR_ROI_MARGIN_RATIO))
+    margin_y = int(round(box_height * COLOR_ROI_MARGIN_RATIO))
+    inner_x1 = max(0, x1 + margin_x)
+    inner_y1 = max(0, y1 + margin_y)
+    inner_x2 = min(frame.shape[1], x2 - margin_x)
+    inner_y2 = min(frame.shape[0], y2 - margin_y)
+    roi = frame[inner_y1:inner_y2, inner_x1:inner_x2]
+
+    empty_ratios = {
+        "green": 0.0, "lightblue": 0.0, "orange": 0.0, "black": 0.0
+    }
+    if (
+        roi.size == 0
+        or roi.shape[0] < COLOR_MIN_ROI_SIDE
+        or roi.shape[1] < COLOR_MIN_ROI_SIDE
+    ):
+        return "unknown", empty_ratios
+
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    masks = {
+        "green": cv2.inRange(hsv, GREEN_HSV_LOWER, GREEN_HSV_UPPER),
+        "lightblue": cv2.inRange(
+            hsv,
+            LIGHTBLUE_HSV_LOWER,
+            LIGHTBLUE_HSV_UPPER,
+        ),
+        "black": cv2.inRange(hsv, BLACK_HSV_LOWER, BLACK_HSV_UPPER),
+        "orange": cv2.bitwise_or(
+            cv2.inRange(hsv, ORANGE_HSV_LOWER, ORANGE_HSV_UPPER),
+            cv2.inRange(hsv, ORANGE_RED_HSV_LOWER, ORANGE_RED_HSV_UPPER),
+        ),
+    }
+    pixel_count = float(roi.shape[0] * roi.shape[1])
+    ratios = {
+        name: cv2.countNonZero(mask) / pixel_count
+        for name, mask in masks.items()
+    }
+
+    if (
+        ratios["lightblue"] >= LIGHTBLUE_MIN_RATIO
+        and ratios["lightblue"]
+        >= ratios["green"] * COLOR_DOMINANCE_RATIO
+    ):
+        return "lightblue", ratios
+    if (
+        ratios["green"] >= GREEN_MIN_RATIO
+        and ratios["green"]
+        >= ratios["lightblue"] * COLOR_DOMINANCE_RATIO
+    ):
+        return "green", ratios
+    if ratios["orange"] >= ORANGE_MIN_RATIO:
+        return "orange", ratios
+    if ratios["black"] >= BLACK_MIN_RATIO:
+        return "black", ratios
+    return "unknown", ratios
+
+
+def sigmoid(values):
+    values = np.clip(values, -50.0, 50.0)
+    return 1.0 / (1.0 + np.exp(-values))
+
+
+def nms(boxes, scores, threshold, max_detections):
+    """Run ordinary NMS over one class of boxes."""
+    if boxes.size == 0:
+        return np.empty(0, dtype=np.int64)
+    order = np.argsort(scores)[::-1]
+    keep = []
+    while order.size and len(keep) < max_detections:
+        current = int(order[0])
+        keep.append(current)
+        if order.size == 1:
+            break
+        remaining = order[1:]
+        xx1 = np.maximum(boxes[current, 0], boxes[remaining, 0])
+        yy1 = np.maximum(boxes[current, 1], boxes[remaining, 1])
+        xx2 = np.minimum(boxes[current, 2], boxes[remaining, 2])
+        yy2 = np.minimum(boxes[current, 3], boxes[remaining, 3])
+        inter_w = np.maximum(0.0, xx2 - xx1)
+        inter_h = np.maximum(0.0, yy2 - yy1)
+        intersection = inter_w * inter_h
+        current_area = max(
+            0.0,
+            (boxes[current, 2] - boxes[current, 0])
+            * (boxes[current, 3] - boxes[current, 1]),
+        )
+        remaining_area = np.maximum(
+            0.0,
+            (boxes[remaining, 2] - boxes[remaining, 0])
+            * (boxes[remaining, 3] - boxes[remaining, 1]),
+        )
+        union = current_area + remaining_area - intersection
+        iou = intersection / np.maximum(union, 1e-7)
+        order = remaining[iou <= threshold]
+    return np.asarray(keep, dtype=np.int64)
+
+
+def classwise_nms(boxes, scores, class_ids, threshold, max_detections):
+    """Run NMS independently per class, then keep the global top scores."""
+    selected = []
+    for class_id in np.unique(class_ids):
+        indices = np.flatnonzero(class_ids == class_id)
+        local = nms(boxes[indices], scores[indices], threshold, max_detections)
+        selected.extend(indices[local].tolist())
+    selected.sort(key=lambda index: float(scores[index]), reverse=True)
+    return np.asarray(selected[:max_detections], dtype=np.int64)
+
+
+def material_agnostic_nms(boxes, scores, class_ids, threshold, max_detections):
+    """Ignore safe-zone predictions and suppress duplicate material boxes."""
+    material_indices = np.flatnonzero(class_ids != 3)
+    if material_indices.size == 0:
+        return np.empty(0, dtype=np.int64)
+    local = nms(
+        boxes[material_indices],
+        scores[material_indices],
+        threshold,
+        max_detections,
+    )
+    return material_indices[local]
+
+
+def output_array(output):
+    shape = tuple(int(value) for value in output.properties.shape)
+    array = np.asarray(output.buffer)
+    if array.dtype != np.float32:
+        array = array.astype(np.float32, copy=False)
+    expected = int(np.prod(shape))
+    if array.size < expected:
+        raise ValueError(
+            f"output buffer has {array.size} elements, expected {expected}"
+        )
+    return np.ascontiguousarray(array.reshape(-1)[:expected].reshape(shape))
+
+
+def decode_yolov5(outputs, input_width, input_height, score_threshold):
+    """Decode raw two-class YOLOv5 [1,H,W,21] logits."""
+    heads = []
+    for output in outputs:
+        array = output_array(output)
+        if (
+            array.ndim != 4
+            or array.shape[0] != 1
+            or array.shape[-1] != HEAD_CHANNELS
+        ):
+            raise ValueError(f"unexpected YOLO output shape {array.shape}")
+        heads.append(array[0])
+
+    # Associate 80/40/20 grids with small/medium/large anchors even if the
+    # runtime changes the returned output order.
+    heads.sort(key=lambda item: item.shape[0] * item.shape[1], reverse=True)
+    all_boxes = []
+    all_scores = []
+    all_class_ids = []
+
+    for level, prediction in enumerate(heads):
+        grid_height, grid_width, channels = prediction.shape
+        if channels != HEAD_CHANNELS:
+            raise ValueError(f"unexpected channel count {channels}")
+        prediction = prediction.reshape(
+            grid_height,
+            grid_width,
+            3,
+            5 + NUM_CLASSES,
+        )
+        activated = sigmoid(prediction)
+        class_ids = np.argmax(activated[..., 5:], axis=-1)
+        class_probability = np.max(activated[..., 5:], axis=-1)
+        confidence = activated[..., 4] * class_probability
+        ys, xs, anchor_ids = np.nonzero(confidence >= score_threshold)
+        if xs.size == 0:
+            continue
+
+        selected = activated[ys, xs, anchor_ids]
+        stride_x = input_width / float(grid_width)
+        stride_y = input_height / float(grid_height)
+        centers_x = (selected[:, 0] * 2.0 - 0.5 + xs) * stride_x
+        centers_y = (selected[:, 1] * 2.0 - 0.5 + ys) * stride_y
+        widths = (selected[:, 2] * 2.0) ** 2 * ANCHORS[level, anchor_ids, 0]
+        heights = (selected[:, 3] * 2.0) ** 2 * ANCHORS[level, anchor_ids, 1]
+        boxes = np.column_stack(
+            (
+                centers_x - widths / 2.0,
+                centers_y - heights / 2.0,
+                centers_x + widths / 2.0,
+                centers_y + heights / 2.0,
+            )
+        ).astype(np.float32, copy=False)
+        all_boxes.append(boxes)
+        all_scores.append(confidence[ys, xs, anchor_ids].astype(np.float32))
+        all_class_ids.append(class_ids[ys, xs, anchor_ids].astype(np.int64))
+
+    if not all_boxes:
+        return (
+            np.empty((0, 4), dtype=np.float32),
+            np.empty(0, dtype=np.float32),
+            np.empty(0, dtype=np.int64),
+        )
+    return (
+        np.concatenate(all_boxes),
+        np.concatenate(all_scores),
+        np.concatenate(all_class_ids),
+    )
+
+
+def reliable_qos():
+    return QoSProfile(
+        history=HistoryPolicy.KEEP_LAST,
+        depth=1,
+        reliability=ReliabilityPolicy.RELIABLE,
+        durability=DurabilityPolicy.VOLATILE,
+    )
+
+
+def image_to_depth_m(msg):
+    """Decode StereoNet depth to metres without rotating its calibrated grid."""
+    encoding = msg.encoding.lower()
+    if encoding in ("16uc1", "mono16", "16sc1"):
+        data = np.frombuffer(msg.data, dtype=np.uint16).reshape(
+            msg.height, msg.step // 2
+        )[:, : msg.width]
+        return data.astype(np.float32) * 0.001
+    if encoding in ("32fc1", "32fc"):
+        data = np.frombuffer(msg.data, dtype=np.float32).reshape(
+            msg.height, msg.step // 4
+        )[:, : msg.width].copy()
+        finite = data[np.isfinite(data) & (data > 0)]
+        if finite.size and float(np.median(finite)) > 20.0:
+            data *= 0.001
+        return data
+    raise ValueError(f"unsupported depth encoding: {msg.encoding}")
+
+
+class Yolov5CameraNode(Node):
+    def __init__(self, args, frames):
+        super().__init__("ordinary_core_nearest_align_web")
+        self.args = args
+        self.frames = frames
+        self.center_config_path, self.center_config = load_center_config(
+            args.center_config
+        )
+        self.last_error = ""
+        self.last_process_time = 0.0
+        self.smoothed_fps = 0.0
+        self.last_completed_time = 0.0
+        self.distance_history = deque(maxlen=args.distance_window)
+        self.alert_active = False
+        self.missing_frames = 0
+        self.last_calibration_write = 0.0
+        self.last_alert_log = 0.0
+        self.last_measurement_log = 0.0
+        self.received_frames = 0
+        self.completed_frames = 0
+        self.depth_lock = threading.Lock()
+        self.depth_m = None
+        self.depth_time = 0.0
+        self.depth_received = 0
+        self.aligned_frames = 0
+        self.alignment_active = False
+        self.last_alignment_log = 0.0
+
+        self.get_logger().info(f"Loading BPU model: {args.model}")
+        loaded_models = dnn.load(args.model)
+        if not loaded_models:
+            raise RuntimeError(f"no model loaded from {args.model}")
+        self.model = loaded_models[0]
+        self.model_height, self.model_width = get_hw(
+            self.model.inputs[0].properties
+        )
+        output_shapes = [tuple(item.properties.shape) for item in self.model.outputs]
+        self.get_logger().info(
+            f"Model input {self.model_width}x{self.model_height} NV12; "
+            f"outputs={output_shapes}"
+        )
+        if len(output_shapes) != 3 or any(
+            shape[-1] != HEAD_CHANNELS for shape in output_shapes
+        ):
+            raise RuntimeError(
+                "this program requires three two-class YOLOv5 raw outputs "
+                f"with {HEAD_CHANNELS} channels, got {output_shapes}"
+            )
+
+        qos = reliable_qos() if args.qos == "reliable" else qos_profile_sensor_data
+        self.create_subscription(Image, args.topic, self.on_image, qos)
+        self.create_subscription(Image, args.depth_topic, self.on_depth, qos)
+        self.create_timer(5.0, self.report_status)
+        self.get_logger().info(
+            f"Waiting for {args.topic}; eye={args.eye}; qos={args.qos}"
+        )
+        self.get_logger().info(
+            "Preprocess: YOLOv5 letterbox, padding color=114"
+        )
+        self.get_logger().info(
+            "Color validation: green=ordinary, black=core, lightblue=hazard, "
+            "orange=casualty candidate, mismatch=review"
+        )
+        self.get_logger().info(
+            f"Vehicle-center corridor: {self.center_config_path}; "
+            f"left={self.center_config['left']}; "
+            f"right={self.center_config['right']}"
+        )
+
+    def report_status(self):
+        self.get_logger().info(
+            f"Status: received={self.received_frames}, "
+            f"completed={self.completed_frames}, depth={self.depth_received}, "
+            f"web_frames={self.frames.sequence}"
+        )
+
+    def select_eye(self, combined):
+        # StereoNet publishes one rectified left image. Rotate only the display/
+        # inference image; depth stays in the official unrotated calibration grid.
+        return cv2.rotate(combined, cv2.ROTATE_180)
+
+    @staticmethod
+    def line_x_at_y(points, y_normalized):
+        first, second = points
+        delta_y = second["y"] - first["y"]
+        if abs(delta_y) < 1e-6:
+            return (first["x"] + second["x"]) / 2.0
+        ratio = (y_normalized - first["y"]) / delta_y
+        return first["x"] + (second["x"] - first["x"]) * ratio
+
+    def corridor_polygon(self, width, height):
+        config = self.center_config
+        ordered = (
+            config["left"][0],
+            config["left"][1],
+            config["right"][1],
+            config["right"][0],
+        )
+        return np.asarray(
+            [
+                [
+                    int(round(point["x"] * width)),
+                    int(round(point["y"] * height)),
+                ]
+                for point in ordered
+            ],
+            dtype=np.int32,
+        )
+
+    def draw_vehicle_center(self, frame):
+        height, width = frame.shape[:2]
+        polygon = self.corridor_polygon(width, height)
+        overlay = frame.copy()
+        cv2.fillPoly(overlay, [polygon], (0, 150, 0))
+        cv2.addWeighted(overlay, 0.16, frame, 0.84, 0.0, frame)
+        left = polygon[:2].reshape((-1, 1, 2))
+        right = polygon[2:][::-1].reshape((-1, 1, 2))
+        cv2.polylines(frame, [left], False, (255, 220, 0), 3, cv2.LINE_AA)
+        cv2.polylines(frame, [right], False, (0, 165, 255), 3, cv2.LINE_AA)
+
+    def update_nearest_alignment(self, nearest, frame_shape, now):
+        height, width = frame_shape
+        if nearest is None:
+            self.aligned_frames = 0
+            self.alignment_active = False
+            result = {
+                "state": "waiting",
+                "message": "等待YOLO目标和有效双目深度",
+                "aligned": False,
+            }
+            self.frames.update_alignment(result)
+            return result
+
+        x1, y1, x2, y2 = nearest["box"]
+        center_x = (x1 + x2) / 2.0
+        center_y = (y1 + y2) / 2.0
+        center_y_normalized = center_y / float(height)
+        left_x = self.line_x_at_y(
+            self.center_config["left"], center_y_normalized
+        )
+        right_x = self.line_x_at_y(
+            self.center_config["right"], center_y_normalized
+        )
+        axis_x_normalized = (left_x + right_x) / 2.0
+        axis_x = axis_x_normalized * width
+        error_px = center_x - axis_x
+        half_band_px = abs(right_x - left_x) * width / 2.0
+        polygon = self.corridor_polygon(width, height).astype(np.float32)
+        signed_distance = cv2.pointPolygonTest(
+            polygon, (float(center_x), float(center_y)), True
+        )
+        inside = signed_distance >= 0.0
+
+        if inside:
+            self.aligned_frames += 1
+        else:
+            self.aligned_frames = 0
+            clear_distance = max(5.0, half_band_px * (self.args.align_clear_ratio - 1.0))
+            if signed_distance < -clear_distance:
+                self.alignment_active = False
+
+        if self.aligned_frames >= self.args.align_confirm_frames:
+            if not self.alignment_active:
+                self.get_logger().warn(
+                    f"ALIGNED nearest target: {nearest['name']}, "
+                    f"range={nearest['range']:.2f}m, error={error_px:+.1f}px"
+                )
+                print("\a", end="", flush=True)
+            self.alignment_active = True
+            self.last_alignment_log = now
+
+        if self.alignment_active:
+            state = "aligned"
+            message = (
+                f"已对准最近目标：{nearest['name']}  "
+                f"距离 {nearest['range']:.2f} m  偏差 {error_px:+.1f} px"
+            )
+        elif error_px < 0:
+            state = "left"
+            message = (
+                f"最近目标在中轴线左侧：{nearest['name']}  "
+                f"偏差 {error_px:+.1f} px"
+            )
+        else:
+            state = "right"
+            message = (
+                f"最近目标在中轴线右侧：{nearest['name']}  "
+                f"偏差 {error_px:+.1f} px"
+            )
+
+        result = {
+            "state": state,
+            "message": message,
+            "aligned": bool(self.alignment_active),
+            "name": nearest["name"],
+            "range": float(nearest["range"]),
+            "z": float(nearest["z"]),
+            "center_x": float(center_x),
+            "center_y": float(center_y),
+            "axis_x": float(axis_x),
+            "error_px": float(error_px),
+            "tolerance_px": float(half_band_px),
+            "corridor_distance_px": float(signed_distance),
+            "confirm_count": int(self.aligned_frames),
+        }
+        self.frames.update_alignment(result)
+        return result
+
+    def on_depth(self, msg):
+        try:
+            depth = image_to_depth_m(msg)
+            with self.depth_lock:
+                self.depth_m = depth
+                self.depth_time = time.monotonic()
+                self.depth_received += 1
+        except Exception as exc:
+            self.get_logger().error(f"Depth {type(exc).__name__}: {exc}")
+
+    def measure_detection(self, box, frame_shape, now):
+        """Map a rotated display box to raw depth and return robust camera range."""
+        with self.depth_lock:
+            depth = self.depth_m
+            depth_age = now - self.depth_time if self.depth_time else float("inf")
+        if depth is None or depth_age > self.args.max_depth_age:
+            return None
+        frame_h, frame_w = frame_shape
+        depth_h, depth_w = depth.shape
+        x1, y1, x2, y2 = box
+        dx1 = int(np.clip(np.floor(x1 * depth_w / frame_w), 0, depth_w - 1))
+        dx2 = int(np.clip(np.ceil(x2 * depth_w / frame_w), dx1 + 1, depth_w))
+        dy1 = int(np.clip(np.floor(y1 * depth_h / frame_h), 0, depth_h - 1))
+        dy2 = int(np.clip(np.ceil(y2 * depth_h / frame_h), dy1 + 1, depth_h))
+        raw_x1, raw_x2 = depth_w - dx2, depth_w - dx1
+        raw_y1, raw_y2 = depth_h - dy2, depth_h - dy1
+        margin_x = int((raw_x2 - raw_x1) * self.args.depth_roi_margin)
+        margin_y = int((raw_y2 - raw_y1) * self.args.depth_roi_margin)
+        raw_x1, raw_x2 = raw_x1 + margin_x, raw_x2 - margin_x
+        raw_y1, raw_y2 = raw_y1 + margin_y, raw_y2 - margin_y
+        if raw_x2 <= raw_x1 or raw_y2 <= raw_y1:
+            return None
+        patch = depth[raw_y1:raw_y2, raw_x1:raw_x2]
+        valid = patch[
+            np.isfinite(patch)
+            & (patch >= self.args.min_depth)
+            & (patch <= self.args.max_depth)
+        ]
+        if valid.size < self.args.min_depth_samples:
+            return None
+        low, high = np.percentile(valid, [10.0, self.args.foreground_percentile])
+        foreground = valid[(valid >= low) & (valid <= high)]
+        if foreground.size < self.args.min_depth_samples:
+            foreground = valid
+        z = float(np.median(foreground))
+        raw_u = (raw_x1 + raw_x2 - 1) / 2.0
+        raw_v = (raw_y1 + raw_y2 - 1) / 2.0
+        x = (raw_u - self.args.cx) * z / self.args.fx
+        y = (raw_v - self.args.cy) * z / self.args.fy
+        return {
+            "z": z,
+            "range": math.sqrt(x * x + y * y + z * z),
+            "samples": int(foreground.size),
+        }
+
+    def on_image(self, msg):
+        self.received_frames += 1
+        if self.received_frames == 1:
+            self.get_logger().info(
+                f"First image: encoding={msg.encoding}, "
+                f"size={msg.width}x{msg.height}, step={msg.step}, "
+                f"bytes={len(msg.data)}"
+            )
+        now = time.monotonic()
+        if (
+            self.args.max_fps > 0
+            and now - self.last_process_time < 1.0 / self.args.max_fps
+        ):
+            return
+        self.last_process_time = now
+
+        try:
+            started = time.monotonic()
+            combined = CameraSubscriber.to_bgr(msg)
+            frame = np.ascontiguousarray(self.select_eye(combined))
+            original_height, original_width = frame.shape[:2]
+
+            resized, resize_ratio, (pad_x, pad_y) = letterbox(
+                frame,
+                (self.model_height, self.model_width),
+            )
+            outputs = self.model.forward(bgr_to_nv12(resized))
+            boxes, scores, class_ids = decode_yolov5(
+                outputs,
+                self.model_width,
+                self.model_height,
+                self.args.score,
+            )
+            selected = material_agnostic_nms(
+                boxes,
+                scores,
+                class_ids,
+                self.args.nms,
+                self.args.max_det,
+            )
+
+            measured_targets = []
+            stereo_targets = []
+            accepted_targets = 0
+            hazard_detected = False
+            for index in selected:
+                box = boxes[index]
+                score = float(scores[index])
+                class_id = int(class_ids[index])
+                class_name = CLASS_NAMES[class_id]
+                color = CLASS_COLORS[class_id]
+                x1 = int(
+                    np.clip(
+                        (box[0] - pad_x) / resize_ratio,
+                        0,
+                        original_width - 1,
+                    )
+                )
+                y1 = int(
+                    np.clip(
+                        (box[1] - pad_y) / resize_ratio,
+                        0,
+                        original_height - 1,
+                    )
+                )
+                x2 = int(
+                    np.clip(
+                        (box[2] - pad_x) / resize_ratio,
+                        0,
+                        original_width - 1,
+                    )
+                )
+                y2 = int(
+                    np.clip(
+                        (box[3] - pad_y) / resize_ratio,
+                        0,
+                        original_height - 1,
+                    )
+                )
+                if x2 <= x1 or y2 <= y1:
+                    continue
+                box_width = x2 - x1
+                box_height = y2 - y1
+                size_px = float(np.sqrt(box_width * box_height))
+                detected_color, color_ratios = classify_box_color(
+                    frame,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                )
+
+                material_id = COLOR_TO_MATERIAL_ID.get(detected_color)
+                color_accepted = material_id is not None
+                target_eligible = detected_color != "lightblue"
+                if color_accepted:
+                    accepted_targets += 1
+                    display_name = MATERIAL_NAMES[material_id]
+                    color = MATERIAL_COLORS[material_id]
+                else:
+                    display_name = f"{class_name}_color_unknown"
+                    color = (0, 255, 255)
+
+                if detected_color == "lightblue":
+                    hazard_detected = True
+                    display_name = "DANGER_lightblue_cube_NOT_TARGET"
+
+                distance_cm = None
+                if (
+                    color_accepted
+                    and target_eligible
+                    and self.args.distance_a > 0.0
+                    and size_px > 0.0
+                ):
+                    distance_cm = self.args.distance_a / size_px + self.args.distance_b
+                if color_accepted and target_eligible:
+                    measured_targets.append(
+                        (size_px, distance_cm, score, box_width, box_height)
+                    )
+                stereo_measurement = self.measure_detection(
+                    (x1, y1, x2, y2), (original_height, original_width), now
+                )
+                if stereo_measurement is not None and target_eligible:
+                    stereo_targets.append(
+                        {
+                            "box": (x1, y1, x2, y2),
+                            "name": display_name,
+                            "score": score,
+                            **stereo_measurement,
+                        }
+                    )
+                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+
+            self.draw_vehicle_center(frame)
+
+            # The closest YOLO detection with valid StereoNet depth is the only
+            # target used for vehicle-centerline alignment. Color remains an
+            # independent safety/display result and does not hide YOLO targets.
+            stereo_targets.sort(key=lambda item: item["range"])
+            nearest_targets = stereo_targets[: min(1, self.args.depth_targets)]
+            nearest = nearest_targets[0] if nearest_targets else None
+            alignment = self.update_nearest_alignment(
+                nearest,
+                (original_height, original_width),
+                now,
+            )
+
+            if nearest is not None:
+                x1, y1, x2, y2 = nearest["box"]
+                target_x = int(round((x1 + x2) / 2.0))
+                target_y = int(round((y1 + y2) / 2.0))
+                axis_x = int(round(alignment["axis_x"]))
+                marker_color = (
+                    (0, 255, 0) if alignment["aligned"] else (0, 255, 255)
+                )
+                cv2.line(
+                    frame,
+                    (axis_x, target_y),
+                    (target_x, target_y),
+                    marker_color,
+                    2,
+                    cv2.LINE_AA,
+                )
+                cv2.circle(
+                    frame,
+                    (target_x, target_y),
+                    7,
+                    marker_color,
+                    thickness=-1,
+                    lineType=cv2.LINE_AA,
+                )
+                cv2.rectangle(frame, (x1, y1), (x2, y2), marker_color, 3)
+
+            for rank, target in enumerate(nearest_targets, start=1):
+                x1, y1, _x2, y2 = target["box"]
+                label = f"#{rank} {target['range']:.2f}m"
+                text_y = y1 - 4 if y1 >= 16 else min(original_height - 4, y2 + 13)
+                # A thin black outline keeps the small label readable without
+                # covering the scene with a solid background rectangle.
+                cv2.putText(
+                    frame,
+                    label,
+                    (x1, text_y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.38,
+                    (0, 0, 0),
+                    2,
+                    cv2.LINE_AA,
+                )
+                cv2.putText(
+                    frame,
+                    label,
+                    (x1, text_y),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.38,
+                    (255, 255, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+
+            if alignment["aligned"]:
+                cv2.rectangle(
+                    frame,
+                    (0, 0),
+                    (original_width, 58),
+                    (0, 145, 45),
+                    thickness=-1,
+                )
+                cv2.putText(
+                    frame,
+                    "ALIGNED: NEAREST TARGET ON VEHICLE CENTERLINE",
+                    (14, 39),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.72,
+                    (255, 255, 255),
+                    2,
+                    cv2.LINE_AA,
+                )
+            self.frames.update_targets(
+                [
+                    {
+                        "rank": rank,
+                        "z": target["z"],
+                        "range": target["range"],
+                        "samples": target["samples"],
+                    }
+                    for rank, target in enumerate(
+                        nearest_targets, start=1
+                    )
+                ]
+            )
+            # Use the largest color-validated target for calibration and alert.
+            # With the same physical target, the largest box is normally nearest.
+            primary = max(measured_targets, key=lambda item: item[0], default=None)
+            if primary is None:
+                self.missing_frames += 1
+                if self.missing_frames >= self.args.missing_clear_frames:
+                    self.distance_history.clear()
+                    self.alert_active = False
+            else:
+                self.missing_frames = 0
+                size_px, raw_distance_cm, score, box_width, box_height = primary
+                if now - self.last_measurement_log >= 1.0:
+                    measurement = (
+                        f"Target: size={size_px:.1f} px, "
+                        f"box={box_width}x{box_height}, score={score:.3f}"
+                    )
+                    if raw_distance_cm is not None and np.isfinite(raw_distance_cm):
+                        measurement += f", distance={raw_distance_cm:.1f} cm"
+                    self.get_logger().info(measurement)
+                    self.last_measurement_log = now
+                if self.args.calibration_cm > 0.0:
+                    self.write_calibration_sample(
+                        now,
+                        self.args.calibration_cm,
+                        size_px,
+                        box_width,
+                        box_height,
+                        score,
+                    )
+                if raw_distance_cm is not None and np.isfinite(raw_distance_cm):
+                    self.distance_history.append(float(raw_distance_cm))
+                    stable_distance = float(np.median(self.distance_history))
+                    if len(self.distance_history) >= self.args.alert_confirm_frames:
+                        if not self.alert_active and stable_distance <= self.args.near_cm:
+                            self.alert_active = True
+                        elif (
+                            self.alert_active
+                            and stable_distance
+                            > self.args.near_cm + self.args.clear_margin_cm
+                        ):
+                            self.alert_active = False
+                    if self.alert_active:
+                        if now - self.last_alert_log >= 1.0:
+                            self.get_logger().warn(
+                                f"Target too close: {stable_distance:.1f} cm "
+                                f"(threshold {self.args.near_cm:.1f} cm)"
+                            )
+                            self.last_alert_log = now
+
+            elapsed = max(time.monotonic() - started, 1e-6)
+            completed_now = time.monotonic()
+            if self.last_completed_time > 0.0:
+                current_fps = 1.0 / max(
+                    completed_now - self.last_completed_time, 1e-6
+                )
+                self.smoothed_fps = (
+                    current_fps
+                    if self.smoothed_fps == 0.0
+                    else self.smoothed_fps * 0.9 + current_fps * 0.1
+                )
+            self.last_completed_time = completed_now
+            processing_ms = elapsed * 1000.0
+            alignment["fps"] = float(self.smoothed_fps)
+            alignment["processing_ms"] = float(processing_ms)
+            self.frames.update_alignment(alignment)
+            cv2.rectangle(frame, (8, 66), (310, 101), (0, 0, 0), thickness=-1)
+            cv2.putText(
+                frame,
+                f"YOLO+DEPTH {self.smoothed_fps:.1f} FPS  {processing_ms:.0f} ms",
+                (15, 91),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.57,
+                (0, 255, 255),
+                2,
+                cv2.LINE_AA,
+            )
+            ok, encoded = cv2.imencode(
+                ".jpg",
+                frame,
+                [cv2.IMWRITE_JPEG_QUALITY, self.args.quality],
+            )
+            if ok:
+                self.frames.update(encoded.tobytes())
+                self.completed_frames += 1
+                if self.completed_frames == 1:
+                    self.get_logger().info(
+                        "First inference and JPEG frame completed"
+                    )
+            self.last_error = ""
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"
+            if message != self.last_error:
+                self.get_logger().error(message)
+                self.last_error = message
+
+    def write_calibration_sample(
+        self, now, distance_cm, size_px, box_width, box_height, score
+    ):
+        if now - self.last_calibration_write < self.args.calibration_interval:
+            return
+        path = os.path.abspath(self.args.calibration_log)
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        new_file = not os.path.exists(path) or os.path.getsize(path) == 0
+        with open(path, "a", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream)
+            if new_file:
+                writer.writerow(
+                    [
+                        "timestamp",
+                        "distance_cm",
+                        "size_px",
+                        "box_width",
+                        "box_height",
+                        "score",
+                    ]
+                )
+            writer.writerow(
+                [
+                    f"{time.time():.3f}",
+                    f"{distance_cm:.3f}",
+                    f"{size_px:.3f}",
+                    int(box_width),
+                    int(box_height),
+                    f"{score:.6f}",
+                ]
+            )
+        self.get_logger().info(
+            f"Calibration: distance={distance_cm:.1f} cm, "
+            f"size={size_px:.1f} px, score={score:.3f}"
+        )
+        self.last_calibration_write = now
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--topic", default="/StereoNetNode/rectified_image")
+    parser.add_argument("--depth-topic", default="/StereoNetNode/stereonet_depth")
+    parser.add_argument(
+        "--model",
+        default=(
+            "/home/sunrise/gs132_web/models/"
+            "competition_four_classes_yolov5s_v1_640x640_nv12.bin"
+        ),
+    )
+    parser.add_argument("--eye", choices=("left", "right", "both"), default="left")
+    parser.add_argument("--qos", choices=("reliable", "sensor"), default="reliable")
+    parser.add_argument("--score", type=float, default=0.25)
+    parser.add_argument("--nms", type=float, default=0.45)
+    parser.add_argument("--max-det", type=int, default=20)
+    parser.add_argument("--max-fps", type=float, default=15.0)
+    parser.add_argument("--depth-targets", type=int, default=2)
+    parser.add_argument("--min-depth", type=float, default=0.12)
+    parser.add_argument("--max-depth", type=float, default=4.0)
+    parser.add_argument("--max-depth-age", type=float, default=0.6)
+    parser.add_argument("--depth-roi-margin", type=float, default=0.18)
+    parser.add_argument("--foreground-percentile", type=float, default=45.0)
+    parser.add_argument("--min-depth-samples", type=int, default=12)
+    parser.add_argument(
+        "--center-config",
+        default="/home/sunrise/gs132_web/vehicle_center_range_config.json",
+    )
+    parser.add_argument("--align-confirm-frames", type=int, default=2)
+    parser.add_argument("--align-clear-ratio", type=float, default=1.5)
+    parser.add_argument("--fx", type=float, default=234.5592382)
+    parser.add_argument("--fy", type=float, default=234.5592382)
+    parser.add_argument("--cx", type=float, default=321.7507877)
+    parser.add_argument("--cy", type=float, default=175.5910811)
+    parser.add_argument("--distance-a", type=float, default=0.0)
+    parser.add_argument("--distance-b", type=float, default=0.0)
+    parser.add_argument("--near-cm", type=float, default=30.0)
+    parser.add_argument("--clear-margin-cm", type=float, default=5.0)
+    parser.add_argument("--distance-window", type=int, default=7)
+    parser.add_argument("--alert-confirm-frames", type=int, default=3)
+    parser.add_argument("--missing-clear-frames", type=int, default=3)
+    parser.add_argument("--calibration-cm", type=float, default=0.0)
+    parser.add_argument(
+        "--calibration-log", default="./distance_calibration.csv"
+    )
+    parser.add_argument("--calibration-interval", type=float, default=0.5)
+    parser.add_argument("--quality", type=int, default=80, choices=range(1, 101))
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8085)
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    if not 0.0 <= args.score <= 1.0:
+        raise ValueError("--score must be between 0 and 1")
+    if not 0.0 <= args.nms <= 1.0:
+        raise ValueError("--nms must be between 0 and 1")
+    if args.max_det < 1:
+        raise ValueError("--max-det must be at least 1")
+    if args.distance_window < 1 or args.alert_confirm_frames < 1:
+        raise ValueError("distance window and alert confirmation must be positive")
+    if args.alert_confirm_frames > args.distance_window:
+        raise ValueError("alert confirmation cannot exceed distance window")
+    if args.near_cm <= 0.0 or args.clear_margin_cm < 0.0:
+        raise ValueError("distance thresholds are invalid")
+    if not 1 <= args.depth_targets <= 5:
+        raise ValueError("--depth-targets must be between 1 and 5")
+    if not 0.0 <= args.depth_roi_margin < 0.45:
+        raise ValueError("--depth-roi-margin must be in [0, 0.45)")
+    if not 20.0 <= args.foreground_percentile <= 80.0:
+        raise ValueError("--foreground-percentile must be between 20 and 80")
+    if args.align_confirm_frames < 1:
+        raise ValueError("--align-confirm-frames must be at least 1")
+    if args.align_clear_ratio < 1.0:
+        raise ValueError("--align-clear-ratio must be at least 1.0")
+
+    frames = DistanceFrameStore()
+    placeholder = np.zeros((360, 640, 3), dtype=np.uint8)
+    cv2.putText(
+        placeholder,
+        "Waiting for ROS camera frames...",
+        (75, 185),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.9,
+        (0, 255, 255),
+        2,
+        cv2.LINE_AA,
+    )
+    ok, encoded = cv2.imencode(".jpg", placeholder)
+    if ok:
+        frames.update(encoded.tobytes())
+    rclpy.init()
+    node = Yolov5CameraNode(args, frames)
+    spin_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
+    spin_thread.start()
+    server = ThreadingHTTPServer(
+        (args.host, args.port), make_clean_handler(frames, PAGE)
+    )
+
+    def stop(_signum=None, _frame=None):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
+    print(f"Open http://<RDK-IP>:{args.port}")
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+        spin_thread.join(timeout=2)
+
+
+if __name__ == "__main__":
+    main()
