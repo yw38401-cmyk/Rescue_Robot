@@ -1,67 +1,38 @@
-# 电脑端安全遥控 UI
+# 正式V1电脑遥控前端
 
-该工具复用已经验收的独立 Mode72 V1 主动链路，不修改正式比赛固件。
+本目录只保留Windows UI。RDK侧统一使用`../rdk_control/`；任何脚本都不得直接打开`/dev/ttyS1`。
 
 ```text
-Windows Tkinter UI
-        ↓ TCP + 口令 + 20 Hz死手命令
-RDK pc_remote_bridge.py
-        ↓ UART4 V1固定16字节帧
-STM32 Mode72
-        ↓ 四轮PI、IMU角速度环、PWM限幅、堵转和看门狗
-四轮底盘
+Windows UI → TCP 8765 → RDK remote模式
+           → Unix socket → robot_gateway.py（UART4唯一所有者）
+           → V1语义速度命令 → STM32本地参数/闭环/安全保护
 ```
 
-当前Mode72电脑遥控开放：
+当前键位：
 
-- `W`：前进；
-- `S`：受限倒车，最高150 mm/s；
-- `A/D`：左右转向，最高40°/s；可与`W/S`组合；
-- 松开方向键、按钮松开或窗口失焦：普通停车；
-- 红色按钮：V1紧急停止，STM32锁止，必须排除原因后复位；
-- 原地旋转明确禁用，不能绕过当前Mode72的安全包络。
+- `W`前进，0～3000 mm/s；300以上逐步进入STM32的PWM1049高速区；
+- `S`倒车，使用Mode128实测普通速度300 mm/s；
+- `W/S + A/D`固定使用Mode116/117/120实测60°/s滚动转向，PWM上限1049、内外轮基线6/66 counts/20 ms；
+- UI每20 ms发送保持命令；W/S/A/D全部松开、窗口失焦或TCP断开均立即发送零速，STM32收到后当周期四PWM清零；
+- 红色按钮发送V1紧急停止并锁止STM32；
+- 禁止原地转和普通遥控高速撞击档。
 
-遥控版堵转保护不会被关闭。它按每个20 ms控制周期的实际轮目标累计
-期望编码器进展，800 ms内低于累计目标的5%且少于最低15计数才锁止；
-这样不会把200 ms换向停顿和S曲线爬升误算成整段高速堵转。某轮完全
-不转仍会锁止，通信失联、运动命令超时、IMU故障和急停阈值不变。
+启动RDK的`remote`模式后，网关直接在周期心跳中标明remote模式，STM32自动进入`state=5`，不存在第二层“遥控许可”，也不读取PB3/PB4/PB5；三个按钮只用于比赛自主启动。UI口令只防止无关电脑发送命令，UI仍只有收到`state=5`才发送非零命令。遥控运动帧超过500 ms或心跳超过400 ms未更新时立即回零停车，不形成必须复位的`0x0002/0x0003`；连接恢复后重新获得`state=5`即可继续。电池保护按100 kΩ/10 kΩ名义分压工作，UI电压只作近似诊断；原始ADC低于1218连续500 ms或高于1800会锁止运动。
 
-UI使用Python标准库Tkinter。RDK桥依赖现有的`pyserial`。
-
-## 运行
-
-先在RDK运行桥，口令至少8个字符：
-
-```bash
-sudo python3 /home/sunrise/pc_remote_control/pc_remote_bridge.py \
-  --serial-port /dev/ttyS1 \
-  --baud 115200 \
-  --bind 0.0.0.0 \
-  --port 8765 \
-  --token '替换成自己的口令' \
-  --max-linear 300 \
-  --max-angular 400 \
-  --log /home/sunrise/pc_remote_bridge.log
-```
-
-Windows运行：
+运行：
 
 ```powershell
-python "G:\rescue robot\pc_remote_control\windows\robot_remote_ui.py" --host 192.168.1.204 --port 8765 --token "在本机提供口令" --auto-connect
+cd "G:\rescue robot"
+powershell -ExecutionPolicy Bypass -File `
+  ".\pc_remote_control\start_ui.ps1" `
+  -RobotHost 10.62.87.204 -Port 8765
 ```
 
-也可以直接运行根目录下的`start_ui.ps1`，按提示输入口令；脚本不会把口令写入仓库。
+完整部署、烧录、ADC标定和架空测试步骤见`../docs/formal_firmware_operation_manual.md`。
 
-连接成功后由Mode72自动完成IMU校准，并在认证链路就绪后自动进入零速可遥控待机；无需PB3。连接就绪短鸣一次，进入可遥控状态短鸣两次。必须先架空验证，再允许低速落地。
+旧Mode72直连桥、历史HEX和旧速查已归档到：
 
-RDK长期运行时安装本目录中的`rdk/pc-remote-bridge.service`，并在
-`/etc/rescue-robot/pc_remote_bridge.env`中设置`RESCUE_REMOTE_TOKEN`。
-服务配置为开机自启和异常退出自动重启，并与Mode73～Mode76旧测试服务互斥，
-避免多个进程同时占用UART4。
-
-## 失联行为
-
-- UI每50 ms发送一条带递增序号的命令。
-- 非零运动期间150 ms没有新电脑命令，RDK仍健康时立即下发零速并释放客户端槽位。
-- RDK桥或UART本身失联后，STM32从最后一条合法运动帧起200 ms触发运动看门狗，立即停车并锁止。
-- 锁止后普通网络命令不能恢复，必须人工确认安全并复位STM32。
+```text
+saved_versions/archives/legacy_pc_remote_mode72_20260826.zip
+SHA256 EFAA93B69769FC36D398E89225CC0E45284C69BF511F2F3F39BC6595CEFB75F7
+```

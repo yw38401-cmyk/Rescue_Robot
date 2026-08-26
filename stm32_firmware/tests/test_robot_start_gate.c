@@ -27,9 +27,14 @@ static void TestStartRequiresAllianceAndMatchingConfirmation(void)
   RobotStartGate_TryStart(&gate, true, false, false);
   assert(!gate.start_latched);
 
-  /* 两端都确认红方后，新的启动沿才允许锁存。 */
+  /* 按键只产生请求；RDK匹配确认后才允许锁存。 */
   RobotStartGate_SetRdkConfirmation(&gate, ROBOT_ALLIANCE_RED, true);
   RobotStartGate_TryStart(&gate, true, false, false);
+  assert(gate.start_requested);
+  assert(!gate.start_latched);
+  RobotStartGate_SetRdkStartAcknowledgement(&gate,
+                                            ROBOT_ALLIANCE_RED,
+                                            true);
   assert(gate.start_latched);
 }
 
@@ -74,6 +79,9 @@ static void TestLatchedStartAndFaultCannotBeChangedByButtons(void)
   RobotStartGate_UpdateAlliance(&gate, true, false, true, false);
   RobotStartGate_SetRdkConfirmation(&gate, ROBOT_ALLIANCE_RED, true);
   RobotStartGate_TryStart(&gate, true, false, false);
+  RobotStartGate_SetRdkStartAcknowledgement(&gate,
+                                            ROBOT_ALLIANCE_RED,
+                                            true);
   assert(gate.start_latched);
 
   RobotStartGate_UpdateAlliance(&gate, false, true, false, true);
@@ -83,6 +91,7 @@ static void TestLatchedStartAndFaultCannotBeChangedByButtons(void)
   RobotStartGate_EnterFault(&gate);
   assert(gate.faulted);
   assert(!gate.start_latched);
+  assert(!gate.start_requested);
   assert(!gate.rdk_alliance_confirmed);
 
   RobotStartGate_SetRdkConfirmation(&gate, ROBOT_ALLIANCE_RED, true);

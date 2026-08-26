@@ -45,6 +45,10 @@ void RobotApp_EmergencyStop(void);
  */
 void RobotApp_SetRdkAllianceConfirmation(RobotAlliance alliance, bool confirmed);
 
+/** 主机测试/协议适配入口：提交完整校验后的启动确认。 */
+void RobotApp_SetRdkStartAcknowledgement(RobotAlliance alliance,
+                                         bool acknowledged);
+
 /** @return 当前选中的阵营，未选择时返回 ROBOT_ALLIANCE_NONE。 */
 RobotAlliance RobotApp_GetAlliance(void);
 

@@ -12,6 +12,10 @@ rdk_vision/**/*.bin
 
 # Local robot addresses and credentials; never commit this operator note.
 pc_remote_control/REMOTE_CONTROL_QUICK_GUIDE.local.md
+.codex_known_hosts
+
+# Local recovery archives; source history remains in Git and binary snapshots stay local.
+saved_versions/archives/*.zip
 
 # Keil personal workspace state
 *.uvguix.*

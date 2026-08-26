@@ -1,0 +1,15 @@
+[Unit]
+Description=Rescue Robot RDK control mode %i
+Requires=robot-gateway.service
+After=robot-gateway.service
+
+[Service]
+Type=simple
+User=sunrise
+Group=sunrise
+EnvironmentFile=-/etc/rescue-robot/robot_modes.env
+ExecStart=/usr/bin/python3 /home/sunrise/rdk_control/run_mode.py %i
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

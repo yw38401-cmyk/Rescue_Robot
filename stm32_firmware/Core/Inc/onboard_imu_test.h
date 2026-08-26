@@ -71,6 +71,8 @@ extern volatile OnboardImuTestSample g_onboard_imu_test_sample;
 
 HAL_StatusTypeDef OnboardImuTest_Init(void);
 void OnboardImuTest_Task(void);
+/** 正式V1构建保持false，避免ASCII诊断与16字节协议争用UART4。 */
+void OnboardImuTest_SetTelemetryEnabled(bool enabled);
 void OnboardImuTest_OnTxComplete(UART_HandleTypeDef *uart);
 void OnboardImuTest_OnUartError(UART_HandleTypeDef *uart);
 

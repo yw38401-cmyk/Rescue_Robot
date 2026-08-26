@@ -87,6 +87,7 @@ static uint32_t last_telemetry_ms;
 static uint32_t last_fault_report_ms;
 static uint32_t last_integration_ms;
 static volatile bool uart_tx_busy;
+static bool telemetry_enabled;
 static uint8_t uart_tx_buffer[ONBOARD_IMU_TX_BUFFER_LENGTH];
 static int64_t gyro_calibration_sum_x;
 static int64_t gyro_calibration_sum_y;
@@ -451,10 +452,11 @@ static void SampleSensor(uint32_t now)
       CalculateAccelerationNormMg(g_onboard_imu_test_sample.accel_x_mg,
                                   g_onboard_imu_test_sample.accel_y_mg,
                                   g_onboard_imu_test_sample.accel_z_mg);
+  UpdateCalibrationAndYaw(gyro_x, gyro_y, gyro_z, now);
+  /* 最后发布valid和时间戳，读者看到新时间戳时偏航数据也已同步更新。 */
   g_onboard_imu_test_sample.sample_tick_ms = now;
   g_onboard_imu_test_sample.valid = true;
   ++g_onboard_imu_test_sample_count;
-  UpdateCalibrationAndYaw(gyro_x, gyro_y, gyro_z, now);
 }
 
 static void StartUartTransmission(uint16_t length)
@@ -628,6 +630,7 @@ HAL_StatusTypeDef OnboardImuTest_Init(void)
   ResetCalibration();
   g_onboard_imu_test_sample.valid = false;
   uart_tx_busy = false;
+  telemetry_enabled = false;
   last_sample_ms = now;
   last_telemetry_ms = now;
   last_fault_report_ms = now;
@@ -656,8 +659,9 @@ void OnboardImuTest_Task(void)
       last_sample_ms = now;
       SampleSensor(now);
     }
-    if ((uint32_t)(now - last_telemetry_ms) >=
-        ONBOARD_IMU_TELEMETRY_PERIOD_MS)
+    if (telemetry_enabled &&
+        ((uint32_t)(now - last_telemetry_ms) >=
+         ONBOARD_IMU_TELEMETRY_PERIOD_MS))
     {
       last_telemetry_ms = now;
       if (g_onboard_imu_test_state == ONBOARD_IMU_TEST_READY)
@@ -672,8 +676,9 @@ void OnboardImuTest_Task(void)
     return;
   }
 
-  if ((uint32_t)(now - last_fault_report_ms) >=
-      ONBOARD_IMU_FAULT_REPORT_MS)
+  if (telemetry_enabled &&
+      ((uint32_t)(now - last_fault_report_ms) >=
+       ONBOARD_IMU_FAULT_REPORT_MS))
   {
     last_fault_report_ms = now;
     SendFaultTelemetry();
@@ -682,6 +687,11 @@ void OnboardImuTest_Task(void)
   {
     AttemptSensorStart(now);
   }
+}
+
+void OnboardImuTest_SetTelemetryEnabled(bool enabled)
+{
+  telemetry_enabled = enabled;
 }
 
 void OnboardImuTest_OnTxComplete(UART_HandleTypeDef *uart)

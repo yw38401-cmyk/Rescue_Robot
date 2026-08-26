@@ -1,12 +1,92 @@
 # 四轮速度P环 + 板载IMU高频窗口测试
 
+> 2026-08-26收口说明：本目录中的Mode78～128属于65 mm轮调参历史，
+> 不再作为正式固件入口。最终参数已经迁入`../../stm32_firmware/`，
+> `hardware_rollback/`和`docs/`保存现场回退说明与实车证据。旧宏测试源码、
+> Keil工程和专用主机测试只作历史追溯；本机另有
+> `../../saved_versions/archives/legacy_motor_pid_modes_20260826.zip`恢复副本。
+> 禁止继续在原4600余行的`motor_four_speed_pid.c`上叠加新Mode。
+
+# 2026-08-26 Mode119右90°停800 ms左90°镜像测试
+
+Mode119把已通过的Mode118顺序镜像为`phase=3`右90°、`phase=2`四PWM/方向脚全低800 ms、`phase=1`左90°，两段仍分别复用Mode117/116的四轮前进FF0.70参数。完整主机回归通过；Keil ARMCC5全量重建0 Error/0 Warning，Code 28548/RO 1780/RW 500/ZI 4412，66引用缺失0。HEX 85461 bytes，SHA-256`C4066BAA0236AEF1AA74880AD163E6CC173FDEB57C0F8ED2D84DED45BDB04B4F`。尚未烧录或实车验证，计划见`docs/wheel65_mode119_right90_left90_mirror_test_plan.md`。
+
+# 2026-08-26 Mode118左90°停800 ms右90°往返测试
+
+Mode118按`phase=1/2/3`执行Mode116左90°、PWM/方向脚全低800 ms、Mode117右90°，两段均保持四轮前进和FF0.70，总硬超时8秒。最终检查净朝向和相对原中心线的横向漂移；因为两个动作都是向前圆弧，最终会沿原始方向前移，并非回到起点。完整主机回归通过；Keil 0 Error/0 Warning，Code 28608/RO 1780/RW 500/ZI 4412。HEX 85633 bytes，SHA-256`A4F740E0FC344DB0A206F7433E2800EB04C9DCD8B5DCECB5370B56407AB2600A`。计划见`docs/wheel65_mode118_left90_right90_round_trip_test_plan.md`。
+
+# 2026-08-26 Mode117 FF0.70右转90°验证
+
+Mode117镜像已落地通过的Mode116：四轮全部前进，左外轮快、右内轮慢，目标−90°并在−89°越线硬停；FF0.70、60°/s、PWM1049和安全保护不变。显式遥测`ykp=40,yki=20,yff=700`。完整主机回归通过；Keil 0 Error/0 Warning，Code 28600/RO 1780/RW 500/ZI 4412。HEX 85617 bytes，SHA-256`A997DE84D0A55B46E22335DDD9567F64D20E9865BDB3F51E491416E645C1B401`。计划见`docs/wheel65_mode117_right90_ff070_test_plan.md`。
+
+# 2026-08-26 Mode116 FF0.70左转90°验证
+
+Mode116不覆盖已三轮落地通过的Mode112，完整保留四轮同向左转、内轮最低6、外轮最低20、目标60°/s、89°越线硬停、PWM1049和5秒硬超时，只把Mode115选出的角速度前馈0.70带回90°动作验证。完整主机回归通过；Keil 0 Error/0 Warning，Code 28608/RO 1780/RW 500/ZI 4412。HEX 85633 bytes，SHA-256`BE9E8D1B0A21025D42154BBB57ADCAA9459882B90E28D4CA4F2BAB523648AE8C`。计划见`docs/wheel65_mode116_left90_ff070_test_plan.md`。
+
+# 2026-08-26 Mode115角速度前馈0.60/0.65/0.70自动扫描
+
+Mode115针对Mode114目标60°/s、长时稳态约80°/s的问题，保持四轮同向左转、内轮最低6、外轮最低20、PWM1049及全部安全保护，连续运行45秒并按`phase=1150/1151/1152`依次扫描前馈0.60/0.65/0.70，每档15秒。统一网关脚本先验证`mode=115,state=0/1,PWM0`再发送专用语义授权；授权超过200 ms未刷新，STM32立即`state=4`停车。首轮实车暴露等待态授权未传入控制模块的问题，现已用“未武装只读匹配新鲜80/0帧”修复并增加回归测试。完整主机回归和RDK 27项测试通过；Keil全量重建0 Error/0 Warning，Code 26840/RO 1776/RW 508/ZI 4412。修正版HEX 80646 bytes，SHA-256`519E9362B88DBB4A26706AADE33F88503F62D7792C8C514B1E5380695483944E`；旧哈希`9B628F...`禁止使用。计划见`docs/wheel65_mode115_yaw_feedforward_sweep_test_plan.md`。
+
+## 2026-08-26 Mode114复用Mode112左转参数的180秒IMU测试
+
+Mode114不再强制直径1 m，完整复用Mode112已三轮落地通过的运行段：四轮同向前进，左侧内轮6、右侧外轮80 counts/20 ms，60°/s，PWM1049。只取消90°越线停车和角度末端降速，累计yaw只记录；有效运动180000 ms后正常停车，理论累计10800°（30圈）。完整主机回归通过；Keil 0 Error/0 Warning，Code 26592/RO 1768/RW 500/ZI 4412，66引用缺失0，HEX 79926 bytes，SHA-256`A56DBA711012B180A6363B593468482C4FD1D655B88AFC9D2D47FE71FBA76422`。工程`stm32_firmware/MDK-ARM/motor_imu_circle_mode112_180s_65mm_remote.uvprojx`，HEX`stm32_firmware/MDK-ARM/stm32_firmware/motor_imu_circle_mode112_180s_65mm_remote.hex`。实车前10 s必须专注观察四轮持续滚动和轨迹，异常立即PB5。
+
+## 2026-08-26 Mode113板载IMU直径1 m圆周180秒测试（实车失败）
+
+Mode113落地仅运行8.4 s即进入`state=5`堵转并安全清零四PWM。日志显示M1在7.8 s左右已停转，M2/M4长时间PWM240饱和，最终`d1/d2/d3/d4=-3311/+6362/-5242/+6603`、`arel=56.119°`。因此不得继续用Mode113做三分钟测试，改用复用Mode112实车已通过左转参数的Mode114。失败日志为`docs/wheel65_mode113_imu_circle_d1m_180s_ground_1.log`。
+
+## 2026-08-26 Mode112四轮同向高速左转90°、89°越线即停
+
+Mode111实车证明反向内轮会使M3堵转并形成意外轮胎支点，因此Mode112恢复四轮全部向前滚动：左侧内轮最低6、右侧外轮最低20 counts/20 ms，内外比例0.075，最大目标80、60°/s、PWM1049；目标90°，`arel>=89°`在写入新PWM前立即统一停车，不进入末端慢爬。保留方向保护、四轮堵转、PB5、低压、双看门狗、IMU故障和5秒硬超时。工程`stm32_firmware/MDK-ARM/motor_fast_rolling_left90_crossing_stop_65mm_remote.uvprojx`，HEX`stm32_firmware/MDK-ARM/stm32_firmware/motor_fast_rolling_left90_crossing_stop_65mm_remote.hex`；完整主机回归通过，Keil 0 Error/0 Warning，Code 28576/RO 1772/RW 500/ZI 4412，66引用缺失0，HEX 85527 bytes，SHA-256`6795CB6307A926632FFD4CCD79DCCCED98E8FCB61DC65282DD6D822094E49288`。用户完成三轮落地并确认基本稳定；首轮独立日志为1.509 s、`state=3,arel=+89.303°`、四PWM0、诊断全0，后两轮为现场观察通过。现冻结为左转90°实车基线，分析见`docs/wheel65_mode112_fast_rolling_left90_ground_1_analysis.md`。
+
+## 2026-08-26 Mode111恢复高速、更小半径左转90°、越线即停
+
+按用户要求撤销Mode110的转向降速，恢复60°/s、PWM1049、轮速目标80 counts/20 ms、yaw差速上限80和修正上限220；左侧内轮反转为右侧外轮的0.40倍。首轮在600 ms、`arel=+40.936°`进入`state=7`，M3累计仅19 counts而M1/M2/M4为481/826/1085，确认M3堵转并形成意外轮胎支点；最终四PWM0且其他诊断为0。Mode111停止使用，分析见`docs/wheel65_mode111_compact_fast_left90_ground_1_analysis.md`。
+
+## 2026-08-26 Mode110低速更小半径左转90°、越线即停
+
+Mode109因高速跨过狭窄完成带后继续旋转而永久禁用。Mode110首先修复为单向越线即停：每周期写PWM前检查`arel>=89°`，直接跳过完成带也立即清零`tl/tr/yrt/ydiff/yint`、四PWM和八方向脚。机械参数改为45°/s、PWM640、外轮目标上限60、左内轮反转为外轮0.40倍，以降低速度并缩小半径；5秒硬超时。专项测试模拟越过目标5°仍立即停车，完整回归通过。工程`stm32_firmware/MDK-ARM/motor_compact_left90_crossing_stop_65mm_remote.uvprojx`，HEX`stm32_firmware/MDK-ARM/stm32_firmware/motor_compact_left90_crossing_stop_65mm_remote.hex`；Keil 0 Error/0 Warning，Code 28552/RO 1768/RW 500/ZI 4412，66引用缺失0，SHA-256`D70AF068619CEA37D33B71B108D3D332CC0E0B244954FF2806CFA179FCD867B8`。用户随后要求恢复转向速度，该版未进行正式验收并停止使用，由Mode111接替。
+
+## 2026-08-26 Mode109恢复高速小半径左转、89.5°直接停车
+
+Mode109实车高速跨过±0.5°完成带后没有停车，角度误差变号但固定方向脚继续左转，最终5秒硬超时时`arel=+487.765°`。该版危险并永久禁用，分析见`docs/wheel65_mode109_fast_tight_left90_hard_stop_ground_1_analysis.md`。
+
+## 2026-08-26 Mode108连续滚动左转90°、到角直接停车
+
+Mode108落地4秒硬超时只达到`arel=+32.822°`；右侧长期PWM275饱和但仅13～24 counts/20 ms，最终`d1/d2/d3/d4=-2209/+3700/-2805/+3466`，速度、角度和半径均未达到目标。最终四PWM0且全部诊断0。该版停止使用，分析见`docs/wheel65_mode108_continuous_left90_hard_stop_ground_1_analysis.md`。
+
+## 2026-08-26 Mode107落地主动短刹脉冲左转90°（失败，停止使用）
+
+Mode107执行12个脉冲后以`elapsed=2400,state=11,arel=+0.968°`停车，累计`d1/d2/d3/d4=-210/+243/-215/+247` counts。左右轮程过于接近，落地主动短刹未形成支点；频繁停走带来明显缓冲却几乎没有转角。最终四PWM0且全部诊断为0。该版禁止再次落地运行，分析见`docs/wheel65_mode107_brake_pulse_left90_ground_1_analysis.md`。
+
+## 2026-08-26 Mode106架空双左轮同步短刹测试
+
+Mode106在M1、M3单轮候选短刹均已架空通过后，保持相同20 counts/20 ms、两次1000 ms起转、600 ms自由滑行观察、800 ms停顿、120 ms候选短刹和600 ms后观察，同时驱动左后M1与左前M3。候选阶段两轮同时为`IN1=IN2=H、PWM1049`；右侧M2/M4全程方向脚全低、PWM0。M1/M3分别闭环并同时参与堵转判定，PB5、低压、通信/运动看门狗、IMU故障和5 s硬超时保留。工程为`stm32_firmware/MDK-ARM/motor_brake_truth_dual_left_65mm_remote.uvprojx`，HEX为`stm32_firmware/MDK-ARM/stm32_firmware/motor_brake_truth_dual_left_65mm_remote.hex`。完整主机回归通过；Keil 0 Error/0 Warning，Code 25676/RO 1772/RW 492/ZI 4348，66个引用缺失0，SHA-256`54E320CE36F69722CA2A9215327AF3A7CB23A0F36FFC573FF69C695CB16AA80D`。当前只完成软件/构建验证，必须四轮可靠架空且首次只运行一轮，禁止落地。
+
+## 2026-08-26 Mode105架空M3制动真值测试
+
+Mode105保持Mode104的20 counts/20 ms、两次1000 ms起转、600 ms自由滑行观察、800 ms中间停顿、120 ms候选短刹和600 ms后观察不变，只把唯一活动轮改为左前M3。M1/M2/M4全程方向脚全低且PWM0；候选阶段仅M3为`IN1=IN2=H、PWM1049`。保留PB5、低压、通信/运动看门狗、IMU故障、M3起转堵转和5 s硬超时；任意停止路径恢复四方向脚全低、四PWM0。工程为`stm32_firmware/MDK-ARM/motor_brake_truth_m3_65mm_remote.uvprojx`，HEX为`stm32_firmware/MDK-ARM/stm32_firmware/motor_brake_truth_m3_65mm_remote.hex`。完整主机回归通过；Keil 0 Error/0 Warning，Code 25644/RO 1772/RW 492/ZI 4348，66个引用缺失0，SHA-256`11F734F2A0AFC15EA37ADC668098E3B3BE0840ECCE06991D0CE1CB0FC43C3F68`。当前只完成软件/构建验证，必须四轮可靠架空后实测，禁止落地。
+
+## 2026-08-26 Mode104架空M1制动真值测试
+
+Mode103实车证明方向脚全低、PWM0会让内轮被动拖行，不能继续用于小半径转向。Mode104只在四轮可靠架空时比较左后M1自由滑行与候选短刹：两次均以20 counts/20 ms运行1 s；第一次全低/PWM0观察600 ms，第二次按TB6612FNG资料候选`IN1=IN2=H、PWM1049`仅保持120 ms，随后立即恢复全低/PWM0。其余三轮全程PWM0，PB5/低压/链路/IMU/M1堵转/5 s硬超时保留。工程为`stm32_firmware/MDK-ARM/motor_brake_truth_m1_65mm_remote.uvprojx`，HEX为`stm32_firmware/MDK-ARM/stm32_firmware/motor_brake_truth_m1_65mm_remote.hex`。完整主机回归通过；Keil 0 Error/0 Warning，Code 25628/RO 1772/RW 492/ZI 4348，66个引用缺失0，SHA-256`7B9BEA5ACB159AE376825BC524A2CB1B4E1ADB952C405E2FA5C566F0207078E0`。该候选尚未实物确认，禁止落地。
+
 独立有人值守架空测试，不是比赛固件，不修改正式`stm32_firmware/`。
+
+2026-08-24起，新的调车入口统一放在`../../rdk_control/`：底盘使用`robot-mode chassis-test`，舵机使用`robot-mode servo-test`，遥控和自主也复用同一UART网关。本目录中的Mode72～77独立服务/固件继续作为历史验证与现场回退，不再作为新增模式的复制模板。统一网关已于2026-08-25部署并通过零速待机；下文旧服务和独立固件内容按对应测试轮次保留为历史记录。
 
 当前底盘算法状态与下一阶段实现方案统一查看`../../docs/chassis_control_algorithm_baseline.md`。本README以下内容是按测试轮次保留的历史参数和操作记录；独立工程已完成逐轮PWM域`kS+kV`、固定PI、低速混合测速，并生成S形双向30 cm距离闭环`mode=45`。这些算法尚未接管正式PWM路径；受限自适应PI、RDK相对位姿和自动脱困也尚未实现。
 
+## 2026-08-24：向前1.5 m高速S形定距离测试`mode=77`
+
+- 工程：`stm32_firmware/MDK-ARM/motor_forward_distance_1p5m.uvprojx`；HEX：`stm32_firmware/MDK-ARM/stm32_firmware/motor_forward_distance_1p5m.hex`。
+- 沿用Mode48三轮落地验证过的目标50 counts/20 ms、3000 counts减速区、400 ms S形加速和最低6 counts/20 ms；按当前48 mm轮实测`7.067 counts/mm`将1.5 m目标设为10601 counts。
+- 15 s未到点硬超时停车；PB3启动/停车，PB4/PB5停车，保留PWM240限幅、逐轮堵转和IMU故障停车。它不是比赛固件，也不适用于计划中的65 mm新轮。
+- 全量主机回归通过；Keil构建0 Error、0 Warning，Code 22548、RO-data 1596、RW-data 356、ZI-data 4276。HEX SHA-256：`966EC1181ED4F93B38941340ECFFC7C74ACBE67E3C87AB520C5480721EBEFF40`。实车1.5 m结果待验证。
+
 ## 当前电脑遥控入口：Mode72
 
-当前RDK为`192.168.1.204:8765`，`pc-remote-bridge.service`已开机自启并持续运行。电脑遥控工具统一位于根目录`pc_remote_control/`；UI启动时使用`windows/robot_remote_ui.py --host 192.168.1.204 --port 8765 --token <口令> --auto-connect`，口令只从启动参数注入，不写入仓库。UI会自动连接和重连，无需实体PB3：认证且板载IMU就绪后先短鸣1次，再短鸣2次进入`state=2`。标准WASD为W前进、S受限倒车、A/D转向，松开即普通停车；原地旋转仍禁止。
+当前RDK为`10.62.87.204:8765`，RDK端已迁移为`robot-gateway.service`唯一占用UART4并由`robot-mode@remote.service`持有遥控租约。电脑遥控工具统一位于根目录`pc_remote_control/`；UI启动时使用`windows/robot_remote_ui.py --host 10.62.87.204 --port 8765 --token <口令> --auto-connect`，口令只从启动参数注入，不写入仓库。统一网关复位后零速遥测已确认`state=2,link=1,lfault=0,PWM0`；标准WASD为W前进、S受限倒车、A/D转向，松开即普通停车，原地旋转仍禁止。下方历史轮次保留当时地址；2026-08-25后的新命令统一使用`10.62.87.204`。
 
 零速UI断开时RDK继续发送READY心跳和零速度帧，允许重连且不会误锁；运动中断线、150 ms电脑命令超时、RDK服务死亡、急停、堵转或IMU故障仍由STM32停车锁止。UI遥测为1 Hz精简SPD4，完整日志在`/home/sunrise/pc_remote_bridge.log`。首次非零动作必须在空旷区域低速短按；异常立即松键或按S，必要时按UI急停/PB5并切断电机主电源。
 
@@ -14,7 +94,9 @@
 
 Mode75首轮完整路线日志显示前进左转`+93.767°`与倒车右转`−93.787°`的IMU角度闭环对称，但第二次右侧轮程少约9%～10%，因此不直接按完整路线终点调参。Mode76只执行一个动作：PB3校准，三响后PB4启动；四轮倒车，左外侧最高50、右内侧6 counts/20 ms，使车体顶视逆时针左转，内部目标+94°、完成容差±0.25°。PB5唯一急停，12 s硬超时、600 ms堵转、双看门狗、IMU故障、10.8 V欠压和PWM300上限均保留。
 
-工程为`stm32_firmware/MDK-ARM/motor_rdk_reverse_left90_mode76.uvprojx`，HEX为`stm32_firmware/MDK-ARM/stm32_firmware/motor_rdk_reverse_left90_mode76.hex`。专项、全部独立历史回归及正式STM32回归通过。早期已烧录件为Code 29364/RO 1780/RW 456/ZI 4424、SHA-256`36B340C53F0C01BDD4FB200E41C5BF50CE010705CAFD70CBAAE0657E1DCF2812`，当时OpenOCD已`Verified OK`；随后Mode72电脑遥控覆盖了该固件并禁用Mode76服务。2026-08-24按当前共享源码重新全量构建仍为0 Error/0 Warning，Code 29384/RO 1780/RW 464/ZI 4424，当前本地HEX SHA-256为`2C2D77A6C1510833CA658334E1814623D6DD348ABF7E5D936BE6B72A00E8E509`，尚未重新烧录实车。独立日志仍使用`/home/sunrise/mode76_reverse_left90.log`。
+工程为`stm32_firmware/MDK-ARM/motor_rdk_reverse_left90_mode76.uvprojx`，HEX为`stm32_firmware/MDK-ARM/stm32_firmware/motor_rdk_reverse_left90_mode76.hex`。专项、全部独立历史回归及正式STM32回归通过。早期已烧录件为Code 29364/RO 1780/RW 456/ZI 4424、SHA-256`36B340C53F0C01BDD4FB200E41C5BF50CE010705CAFD70CBAAE0657E1DCF2812`，当时OpenOCD已`Verified OK`；随后Mode72电脑遥控覆盖了该固件并禁用Mode76服务。2026-08-24提交前重建件SHA-256为`2C2D77A6C1510833CA658334E1814623D6DD348ABF7E5D936BE6B72A00E8E509`，但首轮落地已确认该版本存在持续控制方向覆盖缺陷，禁止继续使用。独立日志仍使用`/home/sunrise/mode76_reverse_left90.log`。
+
+首轮落地时，启动瞬间的左50/右6在下一个20 ms周期被通用转向分支覆盖为左6/右最高50，实车倒车约450°后以`state=11`硬超时停车，最终`arel=-448926`。持续闭环现已对Mode76保持左外侧快、右内侧慢，并增加闭环后与负yaw扰动回归；同时增加300 ms后相对yaw越过-5°立即`state=4`锁止停车的方向保护。全量主机回归通过，Keil 0 Error/0 Warning，Code 29452/RO 1780/RW 464/ZI 4424，新HEX SHA-256为`BAC43528278B50C4B10515F4F5373C8921962FDD53CE93A3C662E14F7D61F1DD`。旧`2C2D77A6...E509`和中间件`2C8A289B...00335`均禁止使用。用户决定跳过架空后，新件首个有效落地样本6.000 s正常`state=3`完成，最终`arel=+93.782°`且主观转向效果很好；M3饱和和外侧前后轮程差仍需同固件再重复两轮确认。
 
 ## 第六十轮：PB3直线4 m、PB4 2 m L形原路往返常驻测试`mode=75`
 

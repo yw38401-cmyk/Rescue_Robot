@@ -35,7 +35,7 @@ SHA-256: F19665AD0378ECEE0AD28AFCB38FDF36A7569FFB04A6EDCAF9EB5878D5B48C58
 先在Windows PowerShell、仓库根目录上传三个文件：
 
 ```powershell
-scp -O ".\tests\motor_four_full_speed_5s\stm32_firmware\MDK-ARM\stm32_firmware\motor_four_full_speed_5s.hex" ".\tests\motor_four_full_speed_5s\rdk\motor_four_full_speed_uart_monitor.py" ".\tests\motor_four_full_speed_5s\rdk\flash_and_monitor.sh" sunrise@10.60.190.204:/home/sunrise/
+scp -O ".\tests\motor_four_full_speed_5s\stm32_firmware\MDK-ARM\stm32_firmware\motor_four_full_speed_5s.hex" ".\tests\motor_four_full_speed_5s\rdk\motor_four_full_speed_uart_monitor.py" ".\tests\motor_four_full_speed_5s\rdk\flash_and_monitor.sh" sunrise@192.168.1.204:/home/sunrise/
 ```
 
 然后在RDK终端执行：

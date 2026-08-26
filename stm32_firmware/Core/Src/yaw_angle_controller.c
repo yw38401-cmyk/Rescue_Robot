@@ -12,6 +12,12 @@ void YawAngleController_Init(YawAngleController *controller,
   controller->maximum_rate_mdps = maximum_rate_mdps;
 }
 
+void YawAngleController_SetTarget(YawAngleController *controller,
+                                  int32_t target_mdeg)
+{
+  controller->target_mdeg = target_mdeg;
+}
+
 int32_t YawAngleController_Update(const YawAngleController *controller,
                                   int32_t relative_yaw_mdeg)
 {

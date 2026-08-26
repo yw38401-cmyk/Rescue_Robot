@@ -26,11 +26,12 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-/* 机器人应用持续强制停车；本次只运行板载IMU独立诊断。 */
 #include "robot_app.h"
 #include "chassis_controller.h"
 #include "onboard_imu_test.h"
 #include "buzzer_test.h"
+#include "independent_watchdog.h"
+#include "rdk_v1_link.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -122,6 +123,12 @@ int main(void)
     RobotApp_EmergencyStop();
     Error_Handler();
   }
+  OnboardImuTest_SetTelemetryEnabled(false);
+  if (!IndependentWatchdog_Start())
+  {
+    RobotApp_EmergencyStop();
+    Error_Handler();
+  }
   /*
    * Diagnostic-only power-on indication: PA10 is driven high for 300 ms.
    * BuzzerTest_Task() turns it off without delaying UART or safety tasks.
@@ -136,11 +143,12 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    /* 非阻塞周期任务：当前负责按钮、启动门控和持续安全停车。 */
-    RobotApp_Task();
-    /* I2C读取和日志格式化在主循环完成，中断回调只更新UART发送状态。 */
+    /* 先发布最新IMU样本，再执行安全门控和底盘控制。 */
     OnboardImuTest_Task();
+    RobotApp_Task();
     BuzzerTest_Task();
+    /* 只有全部主循环任务都返回后才喂狗；任一任务卡死都会触发复位。 */
+    IndependentWatchdog_Refresh();
   }
   /* USER CODE END 3 */
 }
@@ -200,12 +208,17 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 {
-  OnboardImuTest_OnTxComplete(huart);
+  RdkV1Link_OnTxComplete(huart);
+}
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+  RdkV1Link_OnRxComplete(huart);
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
-  OnboardImuTest_OnUartError(huart);
+  RdkV1Link_OnUartError(huart);
 }
 
 /* USER CODE END 4 */

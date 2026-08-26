@@ -9,7 +9,10 @@
 | `overall_vehicle_design.md` | 整车机械、电气、控制、任务和安全设计基线 |
 | `protocol.md` | RDK X5与STM32 UART4唯一正式协议 |
 | `test_record.md` | 构建、静态检查、台架和实车测试记录 |
+| `wheel_65mm_recalibration.md` | 65 mm天然橡胶轮更换后的参数失效范围、重标定顺序和记录模板 |
 | `rdk_stm32_remote_debug_summary.md` | UART4、远程烧录、蜂鸣器和舵机联调总结 |
+
+RDK统一控制架构、模式切换和部署说明见`../rdk_control/README.md`。以后遥控、自主、底盘标定和舵机标定均作为网关客户端运行，不再各自占用UART4。
 
 ## 历史交接
 

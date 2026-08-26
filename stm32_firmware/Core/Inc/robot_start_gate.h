@@ -35,6 +35,10 @@ typedef struct
   /** RDK 是否已经确认与 STM32 相同的阵营。 */
   bool rdk_alliance_confirmed;
   /** 有效启动沿是否已经被接受；一旦置位，本轮不再响应按钮。 */
+  bool start_requested;
+  /** RDK是否已对本次启动请求返回匹配确认。 */
+  bool rdk_start_acknowledged;
+  /** 完整启动握手是否已经锁存。 */
   bool start_latched;
   /** 是否已进入不可由普通按钮恢复的故障状态。 */
   bool faulted;
@@ -72,6 +76,11 @@ void RobotStartGate_TryStart(RobotStartGate *gate,
                              bool start_pressed_edge,
                              bool red_pressed,
                              bool blue_pressed);
+
+/** 只有已经请求启动后，匹配的RDK确认才会最终锁存运行。 */
+void RobotStartGate_SetRdkStartAcknowledgement(RobotStartGate *gate,
+                                               RobotAlliance alliance,
+                                               bool acknowledged);
 
 /**
   * @brief 进入故障锁止，同时撤销启动和 RDK 确认。

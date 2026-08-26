@@ -33,15 +33,17 @@ typedef enum
   CHASSIS_STATE_M4_STALL = 8,
   CHASSIS_STATE_IMU_FAULT = 9,
   CHASSIS_STATE_INIT_FAULT = 10,
-  CHASSIS_STATE_MOTION_TIMEOUT = 11
+  CHASSIS_STATE_MOTION_TIMEOUT = 11,
+  CHASSIS_STATE_TURN_AUTHORITY_FAULT = 12
 } ChassisState;
 
 typedef enum
 {
   CHASSIS_MODE_STOPPED = 0,
   CHASSIS_MODE_HEADING_HOLD_TIMED = 1,
-  CHASSIS_MODE_RELATIVE_ARC_TURN = 2,
-  CHASSIS_MODE_RELATIVE_SIDE_PIVOT = 3
+  CHASSIS_MODE_RELATIVE_ROLLING_TURN = 2,
+  CHASSIS_MODE_DISTANCE = 3,
+  CHASSIS_MODE_VELOCITY = 4
 } ChassisMode;
 
 typedef struct
@@ -58,6 +60,10 @@ typedef struct
   int32_t target_yaw_mdeg;
   int32_t target_yaw_rate_mdps;
   int32_t filtered_yaw_rate_mdps;
+  int32_t distance_target_counts;
+  int32_t distance_progress_counts;
+  int32_t distance_remaining_counts;
+  int8_t motion_direction;
   uint32_t invalid_m1;
   uint32_t invalid_m3;
 } ChassisStatus;
@@ -75,14 +81,25 @@ void ChassisController_SetSafetyPermit(bool permitted);
 bool ChassisController_StartTimedHeadingHold(float target_counts_per_sample,
                                              uint32_t duration_ms);
 
-/** 保持向前滚动的相对角度弧线转向，正角为从车顶看逆时针。 */
+/** 四轮同向滚动的相对角度转向，正角为从车顶看逆时针。 */
 bool ChassisController_StartRelativeArcTurn(float base_counts_per_sample,
                                             int32_t relative_yaw_mdeg,
                                             uint32_t timeout_ms);
 
-/** 内侧两轮停车、外侧两轮驱动的小半径转向，正角为逆时针。 */
-bool ChassisController_StartRelativeSidePivot(int32_t relative_yaw_mdeg,
-                                              uint32_t timeout_ms);
+/**
+ * 65 mm轮定距离动作。distance_mm正数前进、负数倒车；最大速度80～300 mm/s。
+ * 倒车自动采用+2.5度蟹行并在末3000 counts线性回正。
+ */
+bool ChassisController_StartDistance(int32_t distance_mm,
+                                     uint16_t maximum_speed_mm_s,
+                                     uint32_t timeout_ms);
+
+/**
+ * 正式V1连续速度接口。非零线速度范围-300..3000mm/s，角速度范围
+ * -600..600 ddeg/s（实测60°/s基线）；禁止原地转。零/零为受控停车。
+ */
+bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
+                                          int16_t angular_ddeg_s);
 
 void ChassisController_EmergencyStop(void);
 void ChassisController_GetStatus(ChassisStatus *status);

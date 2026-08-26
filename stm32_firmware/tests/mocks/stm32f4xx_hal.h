@@ -52,11 +52,18 @@ typedef struct
   void *Instance;
 } UART_HandleTypeDef;
 
+typedef struct
+{
+  void *Instance;
+} ADC_HandleTypeDef;
+
 extern uint32_t mock_i2c1_instance;
 extern uint32_t mock_uart4_instance;
 
 #define I2C1  ((void *)&mock_i2c1_instance)
 #define UART4 ((void *)&mock_uart4_instance)
+extern uint32_t mock_adc1_instance;
+#define ADC1 ((void *)&mock_adc1_instance)
 #define I2C_MEMADD_SIZE_8BIT 1U
 
 #define GPIO_PIN_0   ((uint16_t)0x0001U)
@@ -109,6 +116,17 @@ HAL_StatusTypeDef HAL_I2C_Mem_Write(I2C_HandleTypeDef *i2c,
 HAL_StatusTypeDef HAL_UART_Transmit_IT(UART_HandleTypeDef *uart,
                                       uint8_t *data,
                                       uint16_t length);
+HAL_StatusTypeDef HAL_UART_Receive_IT(UART_HandleTypeDef *uart,
+                                     uint8_t *data,
+                                     uint16_t length);
+uint32_t HAL_GetUIDw0(void);
+uint32_t HAL_GetUIDw1(void);
+uint32_t HAL_GetUIDw2(void);
+HAL_StatusTypeDef HAL_ADC_Start(ADC_HandleTypeDef *adc);
+HAL_StatusTypeDef HAL_ADC_PollForConversion(ADC_HandleTypeDef *adc,
+                                            uint32_t timeout);
+uint32_t HAL_ADC_GetValue(ADC_HandleTypeDef *adc);
+HAL_StatusTypeDef HAL_ADC_Stop(ADC_HandleTypeDef *adc);
 void MockHal_SetCompare(TIM_HandleTypeDef *timer,
                         uint32_t channel,
                         uint32_t value);
@@ -122,5 +140,10 @@ HAL_StatusTypeDef HAL_TIM_Encoder_Start(TIM_HandleTypeDef *timer,
 #define __HAL_TIM_SET_COUNTER(timer, value) ((timer)->counter = (value))
 #define __HAL_TIM_GET_COUNTER(timer) ((timer)->counter)
 #define __HAL_GPIO_EXTI_CLEAR_IT(pins) ((void)(pins))
+
+extern uint32_t mock_primask;
+#define __get_PRIMASK() (mock_primask)
+#define __disable_irq() (mock_primask = 1U)
+#define __set_PRIMASK(value) (mock_primask = (value))
 
 #endif /* STM32F4XX_HAL_H */
