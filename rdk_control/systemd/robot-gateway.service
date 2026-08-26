@@ -1,0 +1,19 @@
+[Unit]
+Description=Rescue Robot single-owner UART4 gateway
+After=network.target
+Conflicts=mode73_offline_4m.service
+Conflicts=mode74_single_side_left30.service mode75_button_straight_turn.service
+Conflicts=mode76_reverse_left90.service
+
+[Service]
+Type=simple
+User=sunrise
+Group=sunrise
+RuntimeDirectory=rescue-robot
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 /home/sunrise/rdk_control/robot_gateway.py
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

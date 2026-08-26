@@ -73,6 +73,10 @@ Invoke-C11Test `
         (Join-Path $sourceRoot 'pid_controller.c'),
         (Join-Path $sourceRoot 'yaw_rate_controller.c'),
         (Join-Path $sourceRoot 'yaw_angle_controller.c'),
+        (Join-Path $sourceRoot 'motor_feedforward.c'),
+        (Join-Path $sourceRoot 'hybrid_speed_estimator.c'),
+        (Join-Path $sourceRoot 'distance_profile_controller.c'),
+        (Join-Path $sourceRoot 's_curve_velocity_profile.c'),
         (Join-Path $sourceRoot 'chassis_controller.c'),
         (Join-Path $sourceRoot 'robot_app.c'),
         (Join-Path $testRoot 'test_robot_app.c')
@@ -85,6 +89,10 @@ Invoke-C11Test `
         (Join-Path $sourceRoot 'pid_controller.c'),
         (Join-Path $sourceRoot 'yaw_rate_controller.c'),
         (Join-Path $sourceRoot 'yaw_angle_controller.c'),
+        (Join-Path $sourceRoot 'motor_feedforward.c'),
+        (Join-Path $sourceRoot 'hybrid_speed_estimator.c'),
+        (Join-Path $sourceRoot 'distance_profile_controller.c'),
+        (Join-Path $sourceRoot 's_curve_velocity_profile.c'),
         (Join-Path $sourceRoot 'chassis_controller.c'),
         (Join-Path $testRoot 'test_chassis_controller.c')
     ) `
@@ -95,6 +103,22 @@ Invoke-C11Test `
     -Sources @(
         (Join-Path $sourceRoot 'onboard_imu_test.c'),
         (Join-Path $testRoot 'test_onboard_imu_test.c')
+    ) `
+    -IncludePaths @($mockRoot, $includeRoot)
+
+Invoke-C11Test `
+    -Name 'rdk_v1_link_host' `
+    -Sources @(
+        (Join-Path $sourceRoot 'rdk_v1_link.c'),
+        (Join-Path $testRoot 'test_rdk_v1_link.c')
+    ) `
+    -IncludePaths @($mockRoot, $includeRoot)
+
+Invoke-C11Test `
+    -Name 'battery_monitor_host' `
+    -Sources @(
+        (Join-Path $sourceRoot 'battery_monitor.c'),
+        (Join-Path $testRoot 'test_battery_monitor.c')
     ) `
     -IncludePaths @($mockRoot, $includeRoot)
 

@@ -1,5 +1,5 @@
 param(
-  [string]$RobotHost = '192.168.1.204',
+  [string]$RobotHost = '10.62.87.204',
   [int]$Port = 8765,
   [string]$Token = ''
 )

@@ -17,7 +17,11 @@
 #include "robot_app.h"
 
 #include "app_config.h"
+#include "battery_monitor.h"
+#include "chassis_calibration_65mm.h"
 #include "chassis_controller.h"
+#include "onboard_imu_test.h"
+#include "rdk_v1_link.h"
 
 /** 单个低有效按钮的非阻塞消抖状态。 */
 typedef struct
@@ -42,6 +46,75 @@ static DebouncedButton blue_button;
 
 /* 启动规则状态由纯逻辑模块集中管理，便于单元测试。 */
 static RobotStartGate start_gate;
+static uint8_t selection_epoch;
+static uint8_t start_epoch;
+static bool remote_control_running;
+
+static uint8_t NextEpoch(uint8_t value)
+{
+  ++value;
+  return (value == 0U) ? 1U : value;
+}
+
+static uint16_t LinkFaultCode(RdkV1Fault fault)
+{
+  switch (fault)
+  {
+    case RDK_V1_FAULT_HEARTBEAT_TIMEOUT:
+    case RDK_V1_FAULT_BOOT_CHANGED: return 0x0002U;
+    case RDK_V1_FAULT_MOTION_TIMEOUT: return 0x0003U;
+    case RDK_V1_FAULT_EMERGENCY_STOP: return 0x0004U;
+    case RDK_V1_FAULT_UART:
+    case RDK_V1_FAULT_RX_OVERFLOW: return 0x0005U;
+    case RDK_V1_FAULT_ILLEGAL_MOTION: return 0x00F0U;
+    default: return 0U;
+  }
+}
+
+static uint8_t GetStmState(void)
+{
+  if (start_gate.faulted) { return 7U; }
+  if (remote_control_running) { return 5U; }
+  if (start_gate.start_latched) { return 5U; }
+  if (start_gate.start_requested) { return 4U; }
+  if (start_gate.alliance == ROBOT_ALLIANCE_NONE) { return 1U; }
+  if (!start_gate.rdk_alliance_confirmed) { return 2U; }
+  return 3U;
+}
+
+static void PublishLinkStatus(void)
+{
+  RdkV1LocalStatus status;
+  uint16_t flags = 0U;
+  RdkV1Fault link_fault = RdkV1Link_GetFault();
+
+  if (RdkV1Link_IsHeartbeatReady()) { flags |= (1U << 0); }
+  if (start_gate.rdk_alliance_confirmed) { flags |= (1U << 1); }
+  if (start_gate.start_latched || remote_control_running) { flags |= (1U << 2); }
+  if (g_onboard_imu_test_state == ONBOARD_IMU_TEST_READY) { flags |= (1U << 4); }
+  if (BatteryMonitor_IsSampleValid()) { flags |= (1U << 5); }
+
+  status.stm_state = GetStmState();
+  status.alliance = start_gate.alliance;
+  status.status_flags = flags;
+  status.fault_code = LinkFaultCode(link_fault);
+  if (BatteryMonitor_GetState() == BATTERY_MONITOR_LOW_LATCHED)
+  {
+    status.fault_code = 0x0010U;
+  }
+  status.battery_mv = BatteryMonitor_GetBatteryMv();
+  status.battery_adc_raw = BatteryMonitor_GetRawAdc();
+  status.battery_state = (uint8_t)BatteryMonitor_GetState();
+  status.battery_calibrated = BATTERY_MONITOR_CALIBRATED != 0U;
+  status.selection_epoch = selection_epoch;
+  status.start_epoch = start_epoch;
+  status.announce_team = !remote_control_running &&
+      (start_gate.alliance != ROBOT_ALLIANCE_NONE) &&
+      !start_gate.rdk_alliance_confirmed && !start_gate.faulted;
+  status.announce_start = !remote_control_running && start_gate.start_requested &&
+      !start_gate.start_latched && !start_gate.faulted;
+  RdkV1Link_SetLocalStatus(&status);
+}
 
 /**
   * @brief 将 M1～M4 的 PWM 和八个方向引脚全部恢复为安全值。
@@ -167,6 +240,9 @@ HAL_StatusTypeDef RobotApp_Init(void)
 
   /* 清除旧阵营、旧确认、启动锁存和故障标志。 */
   RobotStartGate_Init(&start_gate);
+  selection_epoch = 0U;
+  start_epoch = 0U;
+  remote_control_running = false;
 
   /* 读取三个按钮当前电平，初始化时不把“上电正按住”当作有效沿。 */
   Button_Init(&start_button,
@@ -189,6 +265,19 @@ HAL_StatusTypeDef RobotApp_Init(void)
     MotorOutputs_Stop();
     return HAL_ERROR;
   }
+  if (BatteryMonitor_Init() != HAL_OK)
+  {
+    RobotStartGate_EnterFault(&start_gate);
+    MotorOutputs_Stop();
+    return HAL_ERROR;
+  }
+  if (!RdkV1Link_Init())
+  {
+    RobotStartGate_EnterFault(&start_gate);
+    MotorOutputs_Stop();
+    return HAL_ERROR;
+  }
+  PublishLinkStatus();
   return HAL_OK;
 }
 
@@ -197,38 +286,119 @@ void RobotApp_Task(void)
   uint32_t now = HAL_GetTick();
   bool red_pressed;
   bool blue_pressed;
+  RobotAlliance previous_alliance;
+  bool previous_start_requested;
+  bool startup_ready;
+  bool remote_control_ready;
+  bool imu_ready;
+  bool motion_permit;
+  RdkV1MotionCommand command;
+  ChassisStatus chassis_status;
 
   /* 每轮主循环只做快速 GPIO 采样和时间判断，不阻塞主循环。 */
   Button_Update(&start_button, now);
   Button_Update(&red_button, now);
   Button_Update(&blue_button, now);
 
-  /*
-   * 三环模块已迁入，但正式UART4指令看门狗与低压阈值还没验证。
-   * 当前始终撤销运动许可；这不会阻止编码器初始化，也不会产生PWM。
-   */
-  ChassisController_SetSafetyPermit(false);
-  ChassisController_Task();
+  BatteryMonitor_Task();
+  RdkV1Link_Task();
 
   /* 规则层只接收消抖后的稳定电平和单周期按下沿。 */
   red_pressed = Button_IsPressed(&red_button);
   blue_pressed = Button_IsPressed(&blue_button);
 
-  /* 先处理阵营选择，再判断同一轮的启动按下沿。 */
-  RobotStartGate_UpdateAlliance(&start_gate,
-                                red_pressed,
-                                blue_pressed,
-                                red_button.pressed_edge,
-                                blue_button.pressed_edge);
-  RobotStartGate_TryStart(&start_gate,
-                          start_button.pressed_edge,
-                          red_pressed,
-                          blue_pressed);
+  imu_ready = (g_onboard_imu_test_state == ONBOARD_IMU_TEST_READY) &&
+      g_onboard_imu_test_sample.valid &&
+      ((uint32_t)(now - g_onboard_imu_test_sample.sample_tick_ms) <=
+       CHASSIS65_IMU_MAX_SAMPLE_AGE_MS);
+  startup_ready = RdkV1Link_IsHeartbeatReady() &&
+      BatteryMonitor_IsMotionSafe() &&
+      imu_ready;
+  remote_control_ready = RdkV1Link_IsRemoteControlReady();
+
+  /*
+   * 电脑遥控由网关remote模式心跳直接选择，不存在第二层人工许可，
+   * 也不读取三个实体按钮。
+   * 普通/自主模式仍完整执行阵营选择、PB3和两阶段RDK确认。
+   */
+  if (!remote_control_ready)
+  {
+    previous_alliance = start_gate.alliance;
+    RobotStartGate_UpdateAlliance(&start_gate,
+                                  red_pressed,
+                                  blue_pressed,
+                                  red_button.pressed_edge,
+                                  blue_button.pressed_edge);
+    if (start_gate.alliance != previous_alliance)
+    {
+      selection_epoch = NextEpoch(selection_epoch);
+      start_epoch = 0U;
+    }
+
+    RobotStartGate_SetRdkConfirmation(
+        &start_gate,
+        start_gate.alliance,
+        RdkV1Link_IsTeamConfirmed(start_gate.alliance, selection_epoch));
+    previous_start_requested = start_gate.start_requested;
+    if (startup_ready)
+    {
+      RobotStartGate_TryStart(&start_gate,
+                              start_button.pressed_edge,
+                              red_pressed,
+                              blue_pressed);
+    }
+    if (!previous_start_requested && start_gate.start_requested)
+    {
+      start_epoch = NextEpoch(start_epoch);
+    }
+    RobotStartGate_SetRdkStartAcknowledgement(
+        &start_gate,
+        start_gate.alliance,
+        RdkV1Link_IsStartAcknowledged(start_gate.alliance, start_epoch));
+  }
+  remote_control_running = remote_control_ready && startup_ready &&
+      !start_gate.faulted;
+
+  if ((RdkV1Link_GetFault() != RDK_V1_FAULT_NONE) ||
+      (BatteryMonitor_GetState() == BATTERY_MONITOR_LOW_LATCHED) ||
+      (BatteryMonitor_GetState() == BATTERY_MONITOR_ADC_FAULT) ||
+      (start_gate.start_latched && !imu_ready))
+  {
+    RobotApp_EmergencyStop();
+  }
+
+  motion_permit = (remote_control_running || start_gate.start_latched) &&
+      startup_ready && !start_gate.faulted;
+  RdkV1Link_SetMotionArmed(motion_permit);
+  ChassisController_SetSafetyPermit(motion_permit);
+  if (motion_permit && RdkV1Link_GetMotionCommand(&command))
+  {
+    if (command.kind == RDK_V1_MOTION_VELOCITY)
+    {
+      (void)ChassisController_SetVelocityCommand(command.linear_mm_s,
+                                                  command.angular_ddeg_s);
+    }
+    else if (command.kind == RDK_V1_MOTION_DISTANCE)
+    {
+      (void)ChassisController_StartDistance((int32_t)command.distance_mm,
+                                             command.maximum_speed_mm_s,
+                                             90000U);
+    }
+  }
+  ChassisController_Task();
+  ChassisController_GetStatus(&chassis_status);
+  if ((chassis_status.state >= CHASSIS_STATE_M1_STALL) &&
+      (chassis_status.state != CHASSIS_STATE_COMPLETE))
+  {
+    RobotApp_EmergencyStop();
+  }
+  PublishLinkStatus();
 }
 
 void RobotApp_EmergencyStop(void)
 {
   /* 先锁死规则状态，再清除物理输出，防止后续任务重新启动车辆。 */
+  remote_control_running = false;
   RobotStartGate_EnterFault(&start_gate);
   ChassisController_EmergencyStop();
   MotorOutputs_Stop();
@@ -238,6 +408,14 @@ void RobotApp_SetRdkAllianceConfirmation(RobotAlliance alliance, bool confirmed)
 {
   /* 协议层只提交已经完成帧校验和语义检查的结果。 */
   RobotStartGate_SetRdkConfirmation(&start_gate, alliance, confirmed);
+}
+
+void RobotApp_SetRdkStartAcknowledgement(RobotAlliance alliance,
+                                         bool acknowledged)
+{
+  RobotStartGate_SetRdkStartAcknowledgement(&start_gate,
+                                            alliance,
+                                            acknowledged);
 }
 
 RobotAlliance RobotApp_GetAlliance(void)

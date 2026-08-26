@@ -333,7 +333,7 @@
               <MiscControls />
               <Define>USE_HAL_DRIVER,STM32F405xx</Define>
               <Undefine />
-              <IncludePath>../Core/Inc;../../tests/rdk_stm32_uart4_link/stm32;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -403,6 +403,21 @@
               <FilePath>../Core/Src/buzzer_test.c</FilePath>
             </File>
             <File>
+              <FileName>rdk_v1_link.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/rdk_v1_link.c</FilePath>
+            </File>
+            <File>
+              <FileName>battery_monitor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/battery_monitor.c</FilePath>
+            </File>
+            <File>
+              <FileName>independent_watchdog.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/independent_watchdog.c</FilePath>
+            </File>
+            <File>
               <FileName>onboard_imu_test.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/onboard_imu_test.c</FilePath>
@@ -441,6 +456,11 @@
               <FileName>s_curve_velocity_profile.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/s_curve_velocity_profile.c</FilePath>
+            </File>
+            <File>
+              <FileName>distance_profile_controller.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/distance_profile_controller.c</FilePath>
             </File>
             <File>
               <FileName>app_config.h</FileName>
@@ -483,24 +503,14 @@
               <FilePath>../Core/Inc/s_curve_velocity_profile.h</FilePath>
             </File>
             <File>
-              <FileName>uart_link_test.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../../tests/rdk_stm32_uart4_link/stm32/uart_link_test.c</FilePath>
-            </File>
-            <File>
-              <FileName>uart_link_test_protocol.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>../../tests/rdk_stm32_uart4_link/stm32/uart_link_test_protocol.c</FilePath>
-            </File>
-            <File>
-              <FileName>uart_link_test.h</FileName>
+              <FileName>distance_profile_controller.h</FileName>
               <FileType>5</FileType>
-              <FilePath>../../tests/rdk_stm32_uart4_link/stm32/uart_link_test.h</FilePath>
+              <FilePath>../Core/Inc/distance_profile_controller.h</FilePath>
             </File>
             <File>
-              <FileName>uart_link_test_protocol.h</FileName>
+              <FileName>chassis_calibration_65mm.h</FileName>
               <FileType>5</FileType>
-              <FilePath>../../tests/rdk_stm32_uart4_link/stm32/uart_link_test_protocol.h</FilePath>
+              <FilePath>../Core/Inc/chassis_calibration_65mm.h</FilePath>
             </File>
             <File>
               <FileName>main.c</FileName>

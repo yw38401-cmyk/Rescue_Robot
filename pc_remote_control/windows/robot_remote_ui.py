@@ -14,30 +14,45 @@ from tkinter import messagebox, ttk
 from typing import Any
 
 
-SEND_PERIOD_S = 0.05
-KEY_RELEASE_DEBOUNCE_MS = 40
+SEND_PERIOD_S = 0.02
+KEY_RELEASE_DEBOUNCE_MS = 10
+FORWARD_STANDARD_MM_S = 300
+FORWARD_MAX_MM_S = 3000
+MEASURED_TURN_LINEAR_MM_S = 300
+MEASURED_TURN_DDEG_S = 600
+REVERSE_LIMIT_MM_S = 300
+SERVO_CENTER_DEG = 135
+SERVO_MAX_DEG = 270
+SERVO_MAX_RATE_DEG_S = 60
+
+
+def toggle_forward_speed(current_speed_mm_s: int) -> int:
+    """兼容旧调用；正式V1允许直行目标逐级提高到全输出区。"""
+    return min(current_speed_mm_s, FORWARD_MAX_MM_S)
 
 
 def compute_drive_command(keys: set[str], speed_mm_s: int,
                           turn_ddeg_s: int,
-                          arc_crawl_mm_s: int = 200,
-                          reverse_limit_mm_s: int = 150) -> tuple[int, int, bool]:
+                          arc_crawl_mm_s: int = MEASURED_TURN_LINEAR_MM_S,
+                          reverse_limit_mm_s: int = REVERSE_LIMIT_MM_S
+                          ) -> tuple[int, int, bool]:
     forward = "w" in keys and "s" not in keys
     reverse = "s" in keys and "w" not in keys
     if "w" in keys and "s" in keys:
         return 0, 0, False
     left = "a" in keys and "d" not in keys
     right = "d" in keys and "a" not in keys
-    if not forward and not reverse and not left and not right:
+    if not forward and not reverse:
         return 0, 0, False
     if reverse:
         reverse_speed = min(speed_mm_s, reverse_limit_mm_s)
-        linear = -min(reverse_speed, arc_crawl_mm_s) if (left or right) \
+        linear = -arc_crawl_mm_s if (left or right) \
             else -reverse_speed
     else:
-        linear = min(speed_mm_s, arc_crawl_mm_s) if (left or right) \
+        linear = arc_crawl_mm_s if (left or right) \
             else speed_mm_s
-    angular = turn_ddeg_s if left else (-turn_ddeg_s if right else 0)
+    measured_turn = MEASURED_TURN_DDEG_S if turn_ddeg_s != 0 else 0
+    angular = measured_turn if left else (-measured_turn if right else 0)
     return linear, angular, True
 
 
@@ -67,6 +82,7 @@ class RemoteClient(threading.Thread):
         self.sequence = 0
         self.pending_estop = False
         self.release_requested = False
+        self.pending_actuators: list[tuple[int, int, int, int]] = []
         self.latest_telemetry = ""
 
     def set_command(self, linear: int, angular: int, deadman: bool) -> None:
@@ -82,6 +98,13 @@ class RemoteClient(threading.Thread):
         with self.state_lock:
             self.command = (0, 0, False)
             self.release_requested = True
+
+    def set_actuator(self, actuator_id: int, control_mode: int,
+                     target_ddeg: int, maximum_rate_ddeg_s: int) -> None:
+        with self.state_lock:
+            self.pending_actuators.append((
+                actuator_id, control_mode, target_ddeg,
+                maximum_rate_ddeg_s))
 
     def next_sequence(self) -> int:
         self.sequence += 1
@@ -113,12 +136,23 @@ class RemoteClient(threading.Thread):
                         self.pending_estop = False
                         release_requested = self.release_requested
                         self.release_requested = False
+                        pending_actuators = self.pending_actuators[:]
+                        self.pending_actuators.clear()
                     if pending_estop:
                         self.send_json(sock, {"type": "estop",
                                               "seq": self.next_sequence()})
                     if release_requested:
                         self.send_json(sock, {"type": "release",
                                               "seq": self.next_sequence()})
+                    for pending_actuator in pending_actuators:
+                        actuator_id, control_mode, target, maximum_rate = pending_actuator
+                        self.send_json(sock, {
+                            "type": "actuator", "seq": self.next_sequence(),
+                            "actuator_id": actuator_id,
+                            "control_mode": control_mode,
+                            "target_ddeg": target,
+                            "maximum_rate_ddeg_s": maximum_rate,
+                        })
                     if now >= next_send:
                         self.send_json(sock, {
                             "type": "command", "seq": self.next_sequence(),
@@ -156,14 +190,15 @@ class RobotRemoteUi:
                  auto_connect: bool = False) -> None:
         self.root = root
         self.root.title("智能救援机器人 · 安全遥控")
-        self.root.geometry("760x650")
-        self.root.minsize(700, 600)
+        self.root.geometry("920x820")
+        self.root.minsize(820, 740)
         self.events: queue.Queue[dict[str, Any]] = queue.Queue()
         self.client: RemoteClient | None = None
         self.keys: set[str] = set()
         self.key_release_jobs: dict[str, str] = {}
         self.mouse_control: str | None = None
         self.authenticated = False
+        self.stm32_state = ""
         self.last_applied_telemetry = ""
         self.want_connected = auto_connect
         self.closing = False
@@ -171,12 +206,18 @@ class RobotRemoteUi:
         self.host = tk.StringVar(value=default_host)
         self.port = tk.IntVar(value=default_port)
         self.token = tk.StringVar(value=default_token)
-        self.speed = tk.IntVar(value=150)
-        self.turn = tk.IntVar(value=400)
+        self.speed = tk.IntVar(value=FORWARD_STANDARD_MM_S)
+        self.turn = tk.IntVar(value=MEASURED_TURN_DDEG_S)
+        self.servo_bench_confirmed = tk.BooleanVar(value=False)
+        self.box_angle = tk.IntVar(value=SERVO_CENTER_DEG)
+        self.camera_angle = tk.IntVar(value=SERVO_CENTER_DEG)
+        self.servo_rate = tk.IntVar(value=10)
+        self.speed_mode_text = tk.StringVar(
+            value="直行最高3000 mm/s；超过300后STM32逐步开放至PWM1049")
         self.connection_text = tk.StringVar(value="未连接")
         self.command_text = tk.StringVar(value="停车  v=0 mm/s  ω=0.0°/s")
         self.telemetry_text = tk.StringVar(value="等待遥测")
-        self.safety_text = tk.StringVar(value="正在连接；请以STM32实时state为准，无需实体PB3")
+        self.safety_text = tk.StringVar(value="认证后自动进入电脑遥控；无需PB3/PB4/PB5")
         self._build()
         self.root.bind_all("<KeyPress>", self.on_key_press)
         self.root.bind_all("<KeyRelease>", self.on_key_release)
@@ -195,7 +236,7 @@ class RobotRemoteUi:
         outer.pack(fill="both", expand=True)
         ttk.Label(outer, text="智能救援机器人安全遥控",
                   style="Title.TLabel").pack(anchor="w")
-        ttk.Label(outer, text="Mode72标准WASD · 松开运动键或鼠标立即发普通停车",
+        ttk.Label(outer, text="正式V1 WASD · 直行最高PWM1049区 · 松键停车",
                   foreground="#555").pack(anchor="w", pady=(2, 14))
 
         connection = ttk.LabelFrame(outer, text="RDK连接", padding=10)
@@ -214,13 +255,15 @@ class RobotRemoteUi:
 
         settings = ttk.LabelFrame(outer, text="速度限制", padding=10)
         settings.pack(fill="x", pady=12)
-        ttk.Label(settings, text="前进速度 mm/s").grid(row=0, column=0, sticky="w")
-        ttk.Scale(settings, from_=80, to=300, variable=self.speed,
+        ttk.Label(settings, text="前进目标 mm/s（高速区非实测速）").grid(row=0, column=0, sticky="w")
+        ttk.Scale(settings, from_=80, to=FORWARD_MAX_MM_S, variable=self.speed,
                   orient="horizontal", length=260).grid(row=0, column=1, padx=8)
         ttk.Label(settings, textvariable=self.speed, width=5).grid(row=0, column=2)
+        ttk.Label(settings, textvariable=self.speed_mode_text).grid(
+            row=0, column=3, padx=(10, 0), sticky="w")
         ttk.Label(settings, text="转向角速度 0.1°/s").grid(row=1, column=0, sticky="w")
-        ttk.Scale(settings, from_=10, to=400, variable=self.turn,
-                  orient="horizontal", length=260).grid(row=1, column=1, padx=8)
+        ttk.Label(settings, text="实测固定60°/s（Mode116/117/120）").grid(
+            row=1, column=1, padx=8, sticky="w")
         ttk.Label(settings, textvariable=self.turn, width=5).grid(row=1, column=2)
 
         controls = ttk.LabelFrame(outer, text="按住W/A/S/D直接控制", padding=12)
@@ -230,7 +273,7 @@ class RobotRemoteUi:
         self._hold_button(grid, "左前弧\nA", "left", 0, 0)
         self._hold_button(grid, "前进\nW", "forward", 0, 1)
         self._hold_button(grid, "右前弧\nD", "right", 0, 2)
-        self._hold_button(grid, "倒车\nS（最高150）", "reverse", 1, 0)
+        self._hold_button(grid, "倒车\nS（实测300）", "reverse", 1, 0)
         stop_button = tk.Button(grid, text="普通停车\n松开方向键", bg="#f4c542",
                                 activebackground="#ffd966", width=16, height=3,
                                 command=self.normal_stop)
@@ -241,6 +284,29 @@ class RobotRemoteUi:
                                  command=self.emergency_stop)
         estop_button.grid(row=1, column=2, padx=8, pady=8)
 
+        actuators = ttk.LabelFrame(
+            outer, text="执行机构台架（仅在底盘零速时使用）", padding=12)
+        actuators.pack(fill="x", pady=(12, 0))
+        ttk.Checkbutton(
+            actuators,
+            text="我已架空车轮、脱开舵机连杆，并使用限流BEC；允许发送舵机命令",
+            variable=self.servo_bench_confirmed).grid(
+                row=0, column=0, columnspan=5, sticky="w", pady=(0, 8))
+        self._servo_row(actuators, "方框 PC0/JP307", 1, self.box_angle, 1)
+        self._servo_row(actuators, "云台 PC1/JP308", 2, self.camera_angle, 2)
+        ttk.Label(actuators, text="最大速率 °/s").grid(
+            row=3, column=0, sticky="w")
+        ttk.Scale(actuators, from_=1, to=SERVO_MAX_RATE_DEG_S,
+                  variable=self.servo_rate, orient="horizontal",
+                  length=260).grid(row=3, column=1, padx=8)
+        ttk.Label(actuators, textvariable=self.servo_rate, width=5).grid(
+            row=3, column=2)
+        ttk.Button(actuators, text="两路回电气中位135°",
+                   command=self.center_both_servos).grid(
+                       row=3, column=3, padx=8)
+        ttk.Button(actuators, text="关闭两路舵机脉冲",
+                   command=self.disable_servos).grid(row=3, column=4, padx=8)
+
         ttk.Label(outer, textvariable=self.command_text,
                   style="Status.TLabel").pack(anchor="w", pady=(12, 2))
         ttk.Label(outer, textvariable=self.telemetry_text,
@@ -249,6 +315,22 @@ class RobotRemoteUi:
                   wraplength=710).pack(anchor="w", pady=(2, 10))
         self.log = tk.Text(outer, height=8, state="disabled", wrap="word")
         self.log.pack(fill="both", expand=True)
+
+    def _servo_row(self, parent: ttk.LabelFrame, label: str, row: int,
+                   angle: tk.IntVar, actuator_id: int) -> None:
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w")
+        ttk.Scale(parent, from_=0, to=SERVO_MAX_DEG, variable=angle,
+                  orient="horizontal", length=260).grid(
+                      row=row, column=1, padx=8)
+        ttk.Label(parent, textvariable=angle, width=5).grid(row=row, column=2)
+        ttk.Button(parent, text="发送角度",
+                   command=lambda: self.send_servo_target(
+                       actuator_id, int(angle.get()))).grid(
+                           row=row, column=3, padx=8)
+        ttk.Button(parent, text="回135°",
+                   command=lambda: self.send_servo_target(
+                       actuator_id, SERVO_CENTER_DEG)).grid(
+                           row=row, column=4, padx=8)
 
     def _hold_button(self, parent: ttk.Frame, text: str, action: str,
                      row: int, column: int) -> None:
@@ -310,7 +392,7 @@ class RobotRemoteUi:
         pending_job = self.key_release_jobs.pop(key, None)
         if pending_job is not None:
             self.root.after_cancel(pending_job)
-        # Windows键盘自动重复会连续产生Release/Press。延迟40 ms确认真实松键，
+        # Windows键盘自动重复会连续产生Release/Press。仅延迟10 ms确认真实松键，
         # 重复Press会取消本任务，避免长按W时周期性误发停车再重新起步。
         self.key_release_jobs[key] = self.root.after(
             KEY_RELEASE_DEBOUNCE_MS, lambda: self.finalize_key_release(key))
@@ -318,6 +400,10 @@ class RobotRemoteUi:
     def finalize_key_release(self, key: str) -> None:
         self.key_release_jobs.pop(key, None)
         self.keys.discard(key)
+        linear, angular, deadman = self.desired_command()
+        if not self.authenticated or self.stm32_state != "5":
+            linear, angular, deadman = 0, 0, False
+        self.push_command(linear, angular, deadman)
 
     def on_focus_out(self, _event: tk.Event) -> None:
         self.cancel_pending_key_releases()
@@ -340,11 +426,11 @@ class RobotRemoteUi:
         if self.mouse_control == "forward":
             return speed, 0, True
         if self.mouse_control == "reverse":
-            return -min(speed, 150), 0, True
+            return -min(speed, REVERSE_LIMIT_MM_S), 0, True
         if self.mouse_control == "left":
-            return min(speed, 200), turn, True
+            return MEASURED_TURN_LINEAR_MM_S, MEASURED_TURN_DDEG_S, True
         if self.mouse_control == "right":
-            return min(speed, 200), -turn, True
+            return MEASURED_TURN_LINEAR_MM_S, -MEASURED_TURN_DDEG_S, True
         return compute_drive_command(self.keys, speed, turn)
 
     def push_command(self, linear: int, angular: int, deadman: bool) -> None:
@@ -358,7 +444,7 @@ class RobotRemoteUi:
                     latest_telemetry != self.last_applied_telemetry):
                 self.apply_telemetry(latest_telemetry, write_log=False)
         linear, angular, deadman = self.desired_command()
-        if not self.authenticated:
+        if not self.authenticated or self.stm32_state != "5":
             linear, angular, deadman = 0, 0, False
         self.push_command(linear, angular, deadman)
         state = "使能" if deadman else "停车"
@@ -373,19 +459,30 @@ class RobotRemoteUi:
         self.last_applied_telemetry = line
         self.telemetry_text.set(
             "STM32：state={state} mode={mode} phase={phase} "
-            "link={link} fault={lfault} PWM={p1}/{p2}/{p3}/{p4}".format(
+            "link={link} fault={lfault} PWM={p1}/{p2}/{p3}/{p4} "
+            "battery={bat}mV raw={braw}".format(
                 **{key: fields.get(key, "-") for key in
                    ("state", "mode", "phase", "link", "lfault",
-                    "p1", "p2", "p3", "p4")}))
+                    "p1", "p2", "p3", "p4", "bat", "braw")}))
         state = fields.get("state", "")
+        self.stm32_state = state
         if fields.get("lfault", "0") != "0":
             self.safety_text.set("STM32已锁止故障；先排除原因，再复位控制板。")
-        elif state == "0":
-            self.safety_text.set("IMU正在自动校准：保持小车静止，暂不可运动。")
+        elif fields.get("bat", "0") == "0":
+            self.safety_text.set(
+                "电池ADC尚未实测标定，正式运动门保持关闭；先完成万用表/ADC对照。")
         elif state == "1":
-            self.safety_text.set("链路和IMU已就绪：正在自动进入可遥控状态，无需PB3。")
+            self.safety_text.set("等待RDK remote模式心跳；无需实体按钮。")
         elif state == "2":
+            self.safety_text.set("当前是比赛启动状态，请确认RDK已切换到remote模式。")
+        elif state == "3":
+            self.safety_text.set("当前是比赛阵营状态；电脑遥控应自动进入state=5。")
+        elif state == "4":
+            self.safety_text.set("当前是比赛启动握手；电脑遥控无需PB3。")
+        elif state == "5":
             self.safety_text.set("运动已开放：W前进、S倒车、A/D转向，松开即停车。")
+        elif state == "7":
+            self.safety_text.set("STM32已故障锁止；排除原因并复位后重新握手。")
         if write_log:
             self.log_line(line)
 
@@ -395,6 +492,52 @@ class RobotRemoteUi:
         self.mouse_control = None
         self.push_command(0, 0, False)
         self.safety_text.set("已发送普通停车；通信与安全保护继续运行。")
+
+    def can_send_servo_command(self, require_confirmation: bool = True) -> bool:
+        _ = require_confirmation
+        messagebox.showerror(
+            "正式执行机构尚未接入",
+            "本版只开放底盘WASD；PC0/PC1软限位冻结后再启用舵机语义命令。")
+        return False
+
+    def send_servo_target(self, actuator_id: int, target_deg: int) -> None:
+        if not self.can_send_servo_command(require_confirmation=True):
+            return
+        target_deg = max(0, min(SERVO_MAX_DEG, target_deg))
+        maximum_rate = max(1, min(SERVO_MAX_RATE_DEG_S,
+                                  int(self.servo_rate.get())))
+        if actuator_id == 1:
+            self.box_angle.set(target_deg)
+        else:
+            self.camera_angle.set(target_deg)
+        assert self.client is not None
+        self.client.set_actuator(actuator_id, 1, target_deg * 10,
+                                 maximum_rate * 10)
+        self.log_line(
+            f"发送舵机{actuator_id}目标：{target_deg}°，最大{maximum_rate}°/s")
+
+    def center_both_servos(self) -> None:
+        if not self.can_send_servo_command(require_confirmation=True):
+            return
+        self.box_angle.set(SERVO_CENTER_DEG)
+        self.camera_angle.set(SERVO_CENTER_DEG)
+        maximum_rate = max(1, min(SERVO_MAX_RATE_DEG_S,
+                                  int(self.servo_rate.get())))
+        assert self.client is not None
+        self.client.set_actuator(1, 1, SERVO_CENTER_DEG * 10,
+                                 maximum_rate * 10)
+        self.client.set_actuator(2, 1, SERVO_CENTER_DEG * 10,
+                                 maximum_rate * 10)
+        self.log_line("发送两路舵机电气中位135°")
+
+    def disable_servos(self) -> None:
+        if not self.can_send_servo_command(require_confirmation=False):
+            return
+        assert self.client is not None
+        self.client.set_actuator(1, 0, 0, 0)
+        self.client.set_actuator(2, 0, 0, 0)
+        self.servo_bench_confirmed.set(False)
+        self.log_line("关闭两路舵机脉冲")
 
     def cancel_pending_key_releases(self) -> None:
         for pending_job in self.key_release_jobs.values():
@@ -419,8 +562,8 @@ class RobotRemoteUi:
                 self.connection_text.set("TCP已连接，等待口令确认……")
             elif message_type == "hello_ack":
                 self.authenticated = True
-                self.connection_text.set("已连接并认证 · 前进遥控已就绪")
-                self.safety_text.set("保持UI在前台；系统将自动校准并进入可遥控状态，无需PB3。")
+                self.connection_text.set("已连接并认证 · remote模式已启动，等待STM32遥测")
+                self.safety_text.set("无需PB3/PB4/PB5；收到state=5后按住WASD。")
                 self.log_line("RDK桥认证成功")
             elif message_type == "telemetry":
                 line = str(message.get("line", ""))
@@ -437,6 +580,8 @@ class RobotRemoteUi:
                 self.log_line(self.connection_text.get())
             elif message_type == "disconnected":
                 self.authenticated = False
+                self.stm32_state = ""
+                self.servo_bench_confirmed.set(False)
                 self.keys.clear()
                 self.mouse_control = None
                 self.client = None

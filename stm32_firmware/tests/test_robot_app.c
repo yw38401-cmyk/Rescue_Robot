@@ -9,7 +9,9 @@
 #include <stdio.h>
 
 #include "main.h"
+#include "battery_monitor.h"
 #include "onboard_imu_test.h"
+#include "rdk_v1_link.h"
 #include "robot_app.h"
 #include "tim.h"
 
@@ -31,6 +33,8 @@ volatile OnboardImuTestState g_onboard_imu_test_state =
     ONBOARD_IMU_TEST_READY;
 volatile int32_t g_onboard_imu_test_yaw_rate_mdps;
 volatile int32_t g_onboard_imu_test_yaw_mdeg;
+volatile OnboardImuTestSample g_onboard_imu_test_sample = {.valid = true};
+uint32_t mock_primask;
 
 static uint32_t mock_tick;
 /* 三个按钮空闲为高电平，按下时测试代码把对应状态改为低电平。 */
@@ -39,6 +43,41 @@ static GPIO_PinState red_state = GPIO_PIN_SET;
 static GPIO_PinState blue_state = GPIO_PIN_SET;
 static unsigned int unsafe_direction_write_count;
 static unsigned int safe_output_low_write_count;
+static bool mock_remote_control;
+static bool mock_motion_armed;
+
+HAL_StatusTypeDef BatteryMonitor_Init(void) { return HAL_OK; }
+void BatteryMonitor_Task(void) {}
+bool BatteryMonitor_IsMotionSafe(void) { return true; }
+bool BatteryMonitor_IsSampleValid(void) { return true; }
+uint16_t BatteryMonitor_GetBatteryMv(void) { return 12000U; }
+uint16_t BatteryMonitor_GetRawAdc(void) { return 0U; }
+BatteryMonitorState BatteryMonitor_GetState(void)
+{
+  return BATTERY_MONITOR_READY;
+}
+
+bool RdkV1Link_Init(void) { return true; }
+void RdkV1Link_Task(void) {}
+void RdkV1Link_SetMotionArmed(bool armed) { mock_motion_armed = armed; }
+void RdkV1Link_SetLocalStatus(const RdkV1LocalStatus *status) { (void)status; }
+bool RdkV1Link_IsHeartbeatReady(void) { return true; }
+bool RdkV1Link_IsRemoteControlReady(void) { return mock_remote_control; }
+bool RdkV1Link_IsTeamConfirmed(RobotAlliance alliance, uint8_t epoch)
+{
+  return (alliance != ROBOT_ALLIANCE_NONE) && (epoch != 0U);
+}
+bool RdkV1Link_IsStartAcknowledged(RobotAlliance alliance, uint8_t epoch)
+{
+  return (alliance != ROBOT_ALLIANCE_NONE) && (epoch != 0U);
+}
+bool RdkV1Link_GetMotionCommand(RdkV1MotionCommand *command)
+{
+  (void)command;
+  return false;
+}
+RdkV1Fault RdkV1Link_GetFault(void) { return RDK_V1_FAULT_NONE; }
+uint16_t RdkV1Link_GetRdkBootId(void) { return 1U; }
 
 uint32_t HAL_GetTick(void)
 {
@@ -114,6 +153,7 @@ HAL_StatusTypeDef HAL_TIM_Encoder_Start(TIM_HandleTypeDef *timer,
 static void AdvanceAndTask(uint32_t milliseconds)
 {
   mock_tick += milliseconds;
+  g_onboard_imu_test_sample.sample_tick_ms = mock_tick;
   RobotApp_Task();
 }
 
@@ -159,6 +199,17 @@ int main(void)
   assert(htim3.compare_ch4 == 0U);
   assert(htim2.compare_ch1 == 0U);
   assert(htim5.compare_ch1 == 0U);
+
+  /* 已认证remote模式无需PB3/PB4/PB5即可取得许可；比赛锁存仍为false。 */
+  start_state = GPIO_PIN_SET;
+  red_state = GPIO_PIN_SET;
+  blue_state = GPIO_PIN_SET;
+  mock_remote_control = true;
+  assert(RobotApp_Init() == HAL_OK);
+  AdvanceAndTask(1U);
+  assert(mock_motion_armed);
+  assert(RobotApp_GetAlliance() == ROBOT_ALLIANCE_NONE);
+  assert(!RobotApp_IsStartLatched());
 
   puts("robot_app host tests passed");
   return 0;

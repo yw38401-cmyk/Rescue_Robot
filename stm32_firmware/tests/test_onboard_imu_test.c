@@ -159,6 +159,7 @@ static void SetImuSample(int16_t gyro_x,
 static void StartConfiguredSensor(void)
 {
   assert(OnboardImuTest_Init() == HAL_OK);
+  OnboardImuTest_SetTelemetryEnabled(true);
   assert(g_onboard_imu_test_state == ONBOARD_IMU_TEST_WAITING_BOOT);
   assert(imu_cs_high_count == 1U);
 
@@ -298,6 +299,7 @@ static void TestWrongIdentityEntersFaultAndReports(void)
   ResetMocks();
   mock_registers[REG_WHO_AM_I] = 0x69U;
   assert(OnboardImuTest_Init() == HAL_OK);
+  OnboardImuTest_SetTelemetryEnabled(true);
   mock_tick = 50U;
   OnboardImuTest_Task();
   assert(g_onboard_imu_test_state == ONBOARD_IMU_TEST_WHO_AM_I_ERROR);
@@ -315,6 +317,7 @@ static void TestI2cErrorEntersFaultAndRetries(void)
   ResetMocks();
   mock_i2c_read_status = HAL_ERROR;
   assert(OnboardImuTest_Init() == HAL_OK);
+  OnboardImuTest_SetTelemetryEnabled(true);
   mock_tick = 50U;
   OnboardImuTest_Task();
   assert(g_onboard_imu_test_state == ONBOARD_IMU_TEST_I2C_ERROR);

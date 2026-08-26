@@ -1,0 +1,22 @@
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+python -m py_compile `
+  (Join-Path $root 'protocol.py') `
+  (Join-Path $root 'robot_gateway.py') `
+  (Join-Path $root 'gateway_client.py') `
+  (Join-Path $root 'run_mode.py') `
+  (Join-Path $root 'modes\remote_control.py') `
+  (Join-Path $root 'modes\autonomous.py') `
+  (Join-Path $root 'modes\wheel_encoder_calibration.py') `
+  (Join-Path $root 'modes\wheel_rolling_calibration.py')
+if ($LASTEXITCODE -ne 0) { throw 'RDK control syntax check failed' }
+
+python (Join-Path $root 'tests\test_gateway.py')
+if ($LASTEXITCODE -ne 0) { throw 'RDK control tests failed' }
+
+python (Join-Path $root 'tests\test_wheel_encoder_calibration.py')
+if ($LASTEXITCODE -ne 0) { throw 'Wheel encoder calibration tests failed' }
+
+python (Join-Path $root 'tests\test_wheel_rolling_calibration.py')
+if ($LASTEXITCODE -ne 0) { throw 'Wheel rolling calibration tests failed' }

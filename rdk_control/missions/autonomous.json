@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "enabled": false,
+  "description": "已有物资识别与对准，但正式运动闭环和完整比赛任务尚未完成。完成感知、协议与场地验收后才能改为true。",
+  "actions": []
+}
