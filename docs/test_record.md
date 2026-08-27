@@ -1365,3 +1365,9 @@
 - RDK实测搜索网页保持`Waiting for ROS camera frames`，日志显示`NoneType.encoding`，随后JPEG线程因空图执行`cv2.imencode`而异常。相机枚举已成功，故障来自最新帧线程把`Condition.wait_for(..., timeout=0.5)`超时误当作缓存就绪。
 - 图像推理和JPEG线程现在检查`wait_for`返回值及缓存是否为空；正常超时只会继续等待。图像处理入口和JPEG排队入口另加空值保护，避免相机首帧启动较慢时空对象进入解码或编码。
 - 本机完成Python语法检查和静态差异检查；RDK上的首帧接收、实际搜索FPS以及两阶段切换仍需重新上传后实机验证。异常时在监督脚本终端按`Ctrl+C`，确认MIPI、StereoNet和网页进程退出。
+
+## 2026-08-27 搜索阶段CPU图像链路优化
+
+- RDK实测纯搜索模式总处理`114.2 ms`、8.6 FPS，但BPU前向仅`20.4 ms`；模型本身不是瓶颈，主要开销来自先转换`1280×2176`双目合帧、再丢弃右目，以及在全分辨率执行颜色判断和绘图。
+- 搜索阶段改为直接订阅MIPI发布的`/image_left_raw`，不再处理右目；原始左目视场仍为`1280×1088`。随后等比例缩放为`640×544`执行YOLO、颜色判断和网页绘制，归一化中心范围保持不变，搜索`fx`同步缩放为`234.5592382`。StereoNet深度阶段不变。
+- 本次优化目标为消除CPU重复处理，不能仅凭BPU耗时保证最终20 FPS；Python语法、Shell语法和静态差异检查通过后，仍需在RDK复测`decode_ms/preprocess_ms/inference_ms/postprocess_ms`、实际FPS、标定线位置和温度。

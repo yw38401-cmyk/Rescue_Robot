@@ -17,10 +17,11 @@ SEARCH_CONFIG="${SEARCH_CONFIG:-$SCRIPT_DIR/vehicle_center_search_config.json}"
 SEARCH_CAMERA_FPS="${SEARCH_CAMERA_FPS:-30.0}"
 SEARCH_MAX_FPS="${SEARCH_MAX_FPS:-30}"
 SEARCH_WEB_FPS="${SEARCH_WEB_FPS:-15}"
-# The depth calibration fx is for a 640-pixel image. The raw search image is
-# 1280 pixels wide, so this is the first-order doubled value. Verify with a
-# known-angle target before treating the displayed angle as an absolute angle.
-SEARCH_FX="${SEARCH_FX:-469.1184764}"
+SEARCH_PROCESSING_WIDTH="${SEARCH_PROCESSING_WIDTH:-640}"
+# Search keeps the calibrated 1280x1088 left-eye field of view but processes
+# an aspect-preserving 640x544 copy.  The normalized corridor is unchanged,
+# while fx scales back to the 640-pixel value.
+SEARCH_FX="${SEARCH_FX:-234.5592382}"
 
 DEPTH_CONFIG="${DEPTH_CONFIG:-$SCRIPT_DIR/vehicle_center_range_config.json}"
 DEPTH_CAMERA_FPS="${DEPTH_CAMERA_FPS:-10.0}"
@@ -177,10 +178,11 @@ start_search_phase() {
   }
 
   python3 -u "$APP_SCRIPT" \
-    --operation-mode search --topic /image_combine_raw \
-    --combined --rotate-180 --eye left \
+    --operation-mode search --topic /image_left_raw \
+    --no-combined --rotate-180 --eye left \
     --model "$MODEL" --score "$SCORE" --nms "$NMS" \
     --max-fps "$SEARCH_MAX_FPS" --web-fps "$SEARCH_WEB_FPS" \
+    --processing-width "$SEARCH_PROCESSING_WIDTH" \
     --center-config "$SEARCH_CONFIG" --fx "$SEARCH_FX" \
     --align-confirm-frames "$ALIGN_CONFIRM_FRAMES" \
     --align-angle-deg "$ALIGN_ANGLE_DEG" --angle-window "$ANGLE_WINDOW" \

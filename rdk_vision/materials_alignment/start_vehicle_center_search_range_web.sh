@@ -33,7 +33,7 @@ CAMERA_PID=$!
 sleep 3
 
 python3 -u "$SCRIPT_DIR/vehicle_center_range_web.py" \
-  --topic /image_combine_raw --combined --eye left \
+  --topic /image_left_raw --no-combined --eye left \
   --config "$CONFIG" --max-fps 15 --port "$PORT" &
 WEB_PID=$!
 

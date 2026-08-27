@@ -1080,6 +1080,22 @@ class Yolov5CameraNode(Node):
             started = time.monotonic()
             combined = CameraSubscriber.to_bgr(msg)
             frame = np.ascontiguousarray(self.select_eye(combined))
+            if (
+                self.args.processing_width > 0
+                and frame.shape[1] != self.args.processing_width
+            ):
+                processing_height = int(
+                    round(
+                        frame.shape[0]
+                        * self.args.processing_width
+                        / float(frame.shape[1])
+                    )
+                )
+                frame = cv2.resize(
+                    frame,
+                    (self.args.processing_width, processing_height),
+                    interpolation=cv2.INTER_AREA,
+                )
             original_height, original_width = frame.shape[:2]
             decode_done = time.monotonic()
 
@@ -1485,6 +1501,15 @@ def parse_args():
     parser.add_argument("--nms", type=float, default=0.45)
     parser.add_argument("--max-det", type=int, default=20)
     parser.add_argument("--max-fps", type=float, default=15.0)
+    parser.add_argument(
+        "--processing-width",
+        type=int,
+        default=0,
+        help=(
+            "resize the selected eye to this width before YOLO, color checks "
+            "and drawing; 0 keeps the source size"
+        ),
+    )
     parser.add_argument("--depth-targets", type=int, default=2)
     parser.add_argument("--min-depth", type=float, default=0.12)
     parser.add_argument("--max-depth", type=float, default=4.0)
@@ -1530,6 +1555,8 @@ def main():
         raise ValueError("--nms must be between 0 and 1")
     if args.max_det < 1:
         raise ValueError("--max-det must be at least 1")
+    if args.processing_width < 0:
+        raise ValueError("--processing-width must be non-negative")
     if args.distance_window < 1 or args.alert_confirm_frames < 1:
         raise ValueError("distance window and alert confirmation must be positive")
     if args.alert_confirm_frames > args.distance_window:
