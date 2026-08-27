@@ -22,13 +22,14 @@ YOLO与对准逻辑，另一个线程负责网页JPEG压缩。处理速度短时
 - `ordinary_core_nearest_align_web.py`：识别、深度、目标选择、对准判断和网页服务。
 - `start_ordinary_core_nearest_align.sh`：一键启动 StereoNet 和主程序，包含温度保护。
 - `start_ordinary_core_two_stage.sh`：高速YOLO搜索与低速StereoNet深度之间自动切换的安全监督脚本。
-- `start_vehicle_center_search_range_web.sh`：在高速原始左目坐标系中标定搜索阶段中心范围。
+- `start_vehicle_center_search_range_web.sh`：可选的原始左目搜索中心范围检查/调整工具。
 - `ordinary_core_static_angle_web.py`：静止物块相对车身中轴角度、距离和横向偏移测试页面。
 - `start_ordinary_core_static_angle.sh`：一键启动静止角度测试，默认端口8088。
 - `vehicle_center_range_web.py`：在网页上通过四个任意控制点标定左右中心边界。
 - `start_vehicle_center_range_web.sh`：启动中心范围标定工具。
 - `camera_web.py`：ROS 图像订阅与网页 MJPEG 共用组件。
 - `config/vehicle_center_range_config.example.json`：中心范围示例；不是实车标定结果。
+- `config/vehicle_center_search_config_1280x1088.json`：已从实车标定页恢复的原始左目搜索中心范围。
 - `models/README.md`：模型放置规则。
 
 ## RDK 部署
@@ -173,14 +174,16 @@ sudo env ANGLE_WINDOW=7 ./start_ordinary_core_static_angle.sh
 3. `DEPTH`：启动StereoNet和低速YOLO，恢复真实深度、最近目标和逼近所需距离。
 4. 深度阶段连续丢失目标默认8次轮询，或收到强制搜索请求后，进入`TARGET_LOST_STOP_REQUIRED`；再次确认停车后关闭StereoNet并返回搜索。
 
-原始搜索画面是`1280×1088`，StereoNet校正画面是`640×352`，两者严禁共用中心线配置。首次运行前先部署示例搜索配置：
+原始搜索画面是`1280×1088`，StereoNet校正画面是`640×352`，两者严禁共用中心线配置。原始左目已经完成过实车标定，不需要重新拖点；部署已恢复的配置：
 
 ```powershell
-scp .\rdk_vision\materials_alignment\config\vehicle_center_search_config.example.json `
+scp .\rdk_vision\materials_alignment\config\vehicle_center_search_config_1280x1088.json `
     sunrise@10.62.87.204:/home/sunrise/gs132_web/vehicle_center_search_config.json
 ```
 
-然后在RDK启动搜索坐标系标定：
+该文件固定使用标定页图片中显示的归一化点位：`L1=(0.5383,0.0000)`、`L2=(0.0976,0.9064)`、`R1=(0.5282,0.0000)`、`R2=(0.4090,1.0000)`。它只用于旋转、拆分后的`1280×1088`原始左目搜索画面。
+
+如需检查叠加位置，可选启动搜索坐标系标定页；正常部署无需重新标定：
 
 ```bash
 cd /home/sunrise/gs132_web
@@ -188,7 +191,7 @@ chmod +x start_vehicle_center_search_range_web.sh
 sudo ./start_vehicle_center_search_range_web.sh
 ```
 
-浏览器打开`http://10.62.87.204:8089`，在高速原始左目上重新拖动四个边界点并保存。不要用现有深度配置直接覆盖它。
+浏览器打开`http://10.62.87.204:8089`检查两条边界是否覆盖原先标定范围。只有相机安装位置发生变化时才重新拖动保存。不要用现有深度配置覆盖它。
 
 视觉单独测试时还没有电控停车确认，可显式关闭确认门槛：
 
