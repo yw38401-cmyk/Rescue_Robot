@@ -13,6 +13,10 @@
 
 当前程序不会发送电机命令，也不会直接控制 PWM。
 
+图像处理采用“最新帧”流水线：ROS图像回调只更新一个单帧缓存，独立线程执行
+YOLO与对准逻辑，另一个线程负责网页JPEG压缩。处理速度短时落后时会主动丢弃
+旧帧而不是积压，因此控制判断优先使用最新画面。深度回调不再等待YOLO和JPEG。
+
 ## 文件
 
 - `ordinary_core_nearest_align_web.py`：识别、深度、目标选择、对准判断和网页服务。
@@ -114,15 +118,23 @@ http://10.62.87.204:8086
 - YOLO 分数阈值：`0.25`
 - 温度停止阈值：`82 °C`
 - 深度目标数量：最近 `1` 个
+- 网页JPEG上限：`10 FPS`（`WEB_FPS`）
 
 可临时覆盖参数，例如：
 
 ```bash
-sudo env FPS=10.0 ALIGN_CONFIRM_FRAMES=2 ALIGN_ANGLE_DEG=2.0 SCORE=0.20 \
+sudo env FPS=10.0 MAX_FPS=15 WEB_FPS=10 ALIGN_CONFIRM_FRAMES=2 ALIGN_ANGLE_DEG=2.0 SCORE=0.20 \
   ./start_ordinary_core_nearest_align.sh
 ```
 
 `ALIGN_ANGLE_DEG`越小越严格。默认`2.0`表示目标相对车身中轴的原始角度必须位于`-2.0°～+2.0°`；检测框覆盖率仍会计算，但只供观察，不参与对准判定。
+
+网页性能行分别显示完整感知处理耗时、BPU前向耗时、JPEG耗时和累计输入丢帧数。
+`input_dropped`增加表示输入速度高于实际处理能力，但由于缓存深度固定为1，不会形成
+持续增长的历史帧延迟。当前YOLO输入仍是StereoNet校正图，所以推理帧率不会超过
+`/StereoNetNode/rectified_image`的实际发布帧率；提高`MAX_FPS`不能突破上游话题上限。
+需要测试更高上游帧率时，应有人值守逐级尝试`FPS=15.0`、`FPS=20.0`并监控温度，
+不要直接把模型裸性能测试的100～150 FPS当作整条双目流水线帧率。
 
 ## 启动静止物块角度测试
 

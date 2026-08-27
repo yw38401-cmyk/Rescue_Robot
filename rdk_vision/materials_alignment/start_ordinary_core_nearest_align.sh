@@ -12,6 +12,7 @@ MODEL="${MODEL:-/home/sunrise/gs132_web/models/competition_four_classes_yolov5s_
 SCORE="${SCORE:-0.25}"
 NMS="${NMS:-0.45}"
 MAX_FPS="${MAX_FPS:-15}"
+WEB_FPS="${WEB_FPS:-10}"
 DEPTH_TARGETS="${DEPTH_TARGETS:-1}"
 CENTER_CONFIG="${CENTER_CONFIG:-$SCRIPT_DIR/vehicle_center_range_config.json}"
 ALIGN_CONFIRM_FRAMES="${ALIGN_CONFIRM_FRAMES:-2}"
@@ -88,6 +89,7 @@ fi
 python3 -u "$APP_SCRIPT" \
   --model "$MODEL" --score "$SCORE" --nms "$NMS" \
   --max-fps "$MAX_FPS" --depth-targets "$DEPTH_TARGETS" \
+  --web-fps "$WEB_FPS" \
   --center-config "$CENTER_CONFIG" \
   --align-confirm-frames "$ALIGN_CONFIRM_FRAMES" \
   --align-angle-deg "$ALIGN_ANGLE_DEG" \
@@ -116,6 +118,7 @@ WATCH_PID=$!
 
 echo "Nearest-target alignment: http://<RDK-IP>:$PORT"
 echo "Camera rate: $FPS FPS; center config: $CENTER_CONFIG"
+echo "Latest-frame pipeline: inference max $MAX_FPS FPS; web JPEG max $WEB_FPS FPS"
 echo "Materials: ordinary, core, lightblue danger, casualty (safe zone ignored)"
 echo "Confirm frames: $ALIGN_CONFIRM_FRAMES; angle tolerance: +/-${ALIGN_ANGLE_DEG} deg; thermal stop: $((TEMP_STOP_MILLIC / 1000))C"
 wait -n "$STEREO_PID" "$APP_PID" "$WATCH_PID"

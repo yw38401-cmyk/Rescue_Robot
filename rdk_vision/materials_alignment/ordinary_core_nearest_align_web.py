@@ -68,7 +68,7 @@ PAGE = """<!doctype html>
     ]);
     document.getElementById('targets').innerHTML=d.length?d.map(x=>`<tr><td>#${x.rank}</td><td>${x.z.toFixed(2)} m</td><td>${x.range.toFixed(2)} m</td><td>${x.samples}</td></tr>`).join(''):'<tr><td colspan="4">当前没有有效目标距离</td></tr>';
     const e=document.getElementById('alignment');e.className=a.state||'';e.textContent=a.message||'等待目标和深度数据';
-    document.getElementById('performance').textContent=`推理帧率 ${(a.fps||0).toFixed(1)} FPS，处理耗时 ${(a.processing_ms||0).toFixed(1)} ms`;
+    document.getElementById('performance').textContent=`推理 ${(a.fps||0).toFixed(1)} FPS / ${(a.processing_ms||0).toFixed(1)} ms，BPU ${(a.inference_ms||0).toFixed(1)} ms，JPEG ${(a.jpeg_ms||0).toFixed(1)} ms，输入丢弃 ${a.input_dropped||0} 帧`;
   }catch(e){}}
   setInterval(refresh,300);refresh();
   </script>
@@ -594,6 +594,19 @@ class Yolov5CameraNode(Node):
         self.angle_history = deque(maxlen=args.angle_window)
         self.angle_target_name = None
 
+        # ROS callbacks must stay short. The image callback only replaces this
+        # one-frame slot, so stale frames are discarded instead of building a
+        # latency-producing queue behind a slow inference or JPEG operation.
+        self.stop_event = threading.Event()
+        self.image_condition = threading.Condition()
+        self.pending_image = None
+        self.input_dropped = 0
+        self.jpeg_condition = threading.Condition()
+        self.pending_jpeg_frame = None
+        self.web_dropped = 0
+        self.jpeg_ms = 0.0
+        self.jpeg_frames = 0
+
         self.get_logger().info(f"Loading BPU model: {args.model}")
         loaded_models = dnn.load(args.model)
         if not loaded_models:
@@ -619,6 +632,18 @@ class Yolov5CameraNode(Node):
         self.create_subscription(Image, args.topic, self.on_image, qos)
         self.create_subscription(Image, args.depth_topic, self.on_depth, qos)
         self.create_timer(5.0, self.report_status)
+        self.inference_thread = threading.Thread(
+            target=self.inference_loop,
+            name="yolo-latest-frame",
+            daemon=True,
+        )
+        self.jpeg_thread = threading.Thread(
+            target=self.jpeg_loop,
+            name="web-jpeg-latest-frame",
+            daemon=True,
+        )
+        self.inference_thread.start()
+        self.jpeg_thread.start()
         self.get_logger().info(
             f"Waiting for {args.topic}; eye={args.eye}; qos={args.qos}"
         )
@@ -638,8 +663,129 @@ class Yolov5CameraNode(Node):
     def report_status(self):
         self.get_logger().info(
             f"Status: received={self.received_frames}, "
-            f"completed={self.completed_frames}, depth={self.depth_received}, "
-            f"web_frames={self.frames.sequence}"
+            f"inferred={self.completed_frames}, input_dropped={self.input_dropped}, "
+            f"depth={self.depth_received}, jpeg={self.jpeg_frames}, "
+            f"web_dropped={self.web_dropped}, web_frames={self.frames.sequence}"
+        )
+
+    def stop_workers(self):
+        """Wake and stop both background workers before destroying the node."""
+        self.stop_event.set()
+        with self.image_condition:
+            self.image_condition.notify_all()
+        with self.jpeg_condition:
+            self.jpeg_condition.notify_all()
+        self.inference_thread.join(timeout=2.0)
+        self.jpeg_thread.join(timeout=2.0)
+
+    def inference_loop(self):
+        """Run YOLO on the newest available image and never on stale backlog."""
+        while not self.stop_event.is_set():
+            with self.image_condition:
+                self.image_condition.wait_for(
+                    lambda: self.pending_image is not None
+                    or self.stop_event.is_set(),
+                    timeout=0.5,
+                )
+                if self.stop_event.is_set():
+                    break
+                msg = self.pending_image
+                self.pending_image = None
+
+            if self.args.max_fps > 0.0:
+                deadline = self.last_process_time + 1.0 / self.args.max_fps
+                remaining = deadline - time.monotonic()
+                if remaining > 0.0 and self.stop_event.wait(remaining):
+                    break
+                # A newer frame may have arrived while rate limiting. Prefer it.
+                with self.image_condition:
+                    if self.pending_image is not None:
+                        msg = self.pending_image
+                        self.pending_image = None
+                        self.input_dropped += 1
+
+            self.last_process_time = time.monotonic()
+            self.process_image(msg)
+
+    def queue_jpeg(self, frame):
+        with self.jpeg_condition:
+            if self.pending_jpeg_frame is not None:
+                self.web_dropped += 1
+            self.pending_jpeg_frame = frame
+            self.jpeg_condition.notify()
+
+    def jpeg_loop(self):
+        """Encode the newest annotated frame without blocking perception."""
+        last_encode_time = 0.0
+        while not self.stop_event.is_set():
+            with self.jpeg_condition:
+                self.jpeg_condition.wait_for(
+                    lambda: self.pending_jpeg_frame is not None
+                    or self.stop_event.is_set(),
+                    timeout=0.5,
+                )
+                if self.stop_event.is_set():
+                    break
+                frame = self.pending_jpeg_frame
+                self.pending_jpeg_frame = None
+
+            if self.args.web_fps > 0.0:
+                deadline = last_encode_time + 1.0 / self.args.web_fps
+                remaining = deadline - time.monotonic()
+                if remaining > 0.0 and self.stop_event.wait(remaining):
+                    break
+                with self.jpeg_condition:
+                    if self.pending_jpeg_frame is not None:
+                        frame = self.pending_jpeg_frame
+                        self.pending_jpeg_frame = None
+                        self.web_dropped += 1
+
+            started = time.monotonic()
+            ok, encoded = cv2.imencode(
+                ".jpg",
+                frame,
+                [cv2.IMWRITE_JPEG_QUALITY, self.args.quality],
+            )
+            last_encode_time = time.monotonic()
+            self.jpeg_ms = (last_encode_time - started) * 1000.0
+            if ok:
+                self.frames.update(encoded.tobytes())
+                self.jpeg_frames += 1
+                if self.jpeg_frames == 1:
+                    self.get_logger().info("First web JPEG frame completed")
+
+    def reload_center_config_if_changed(self, now):
+        """Hot-reload corridor points saved by the calibration web page."""
+        if now - self.last_center_config_check < 0.25:
+            return
+        self.last_center_config_check = now
+        try:
+            mtime_ns = self.center_config_path.stat().st_mtime_ns
+            if mtime_ns == self.center_config_mtime_ns:
+                return
+            config_path, config = load_center_config(
+                self.center_config_path
+            )
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            message = str(exc)
+            if message != self.last_center_config_error:
+                self.get_logger().warning(
+                    f"Center configuration reload failed; keeping the "
+                    f"last valid values: {message}"
+                )
+                self.last_center_config_error = message
+            return
+
+        self.center_config_path = config_path
+        self.center_config = config
+        self.center_config_mtime_ns = mtime_ns
+        self.last_center_config_error = ""
+        self.aligned_frames = 0
+        self.alignment_active = False
+        self.angle_history.clear()
+        self.get_logger().info(
+            f"Reloaded vehicle-center corridor: "
+            f"left={config['left']}; right={config['right']}"
         )
 
     def select_eye(self, combined):
@@ -723,40 +869,6 @@ class Yolov5CameraNode(Node):
         angle_deg = float(np.median(np.asarray(self.angle_history)))
         lateral_m = float(
             nearest["z"] * math.tan(math.radians(angle_deg))
-        )
-
-    def reload_center_config_if_changed(self, now):
-        """Hot-reload corridor points saved by the calibration web page."""
-        if now - self.last_center_config_check < 0.25:
-            return
-        self.last_center_config_check = now
-        try:
-            mtime_ns = self.center_config_path.stat().st_mtime_ns
-            if mtime_ns == self.center_config_mtime_ns:
-                return
-            config_path, config = load_center_config(
-                self.center_config_path
-            )
-        except (OSError, KeyError, TypeError, ValueError) as exc:
-            message = str(exc)
-            if message != self.last_center_config_error:
-                self.get_logger().warning(
-                    f"Center configuration reload failed; keeping the "
-                    f"last valid values: {message}"
-                )
-                self.last_center_config_error = message
-            return
-
-        self.center_config_path = config_path
-        self.center_config = config
-        self.center_config_mtime_ns = mtime_ns
-        self.last_center_config_error = ""
-        self.aligned_frames = 0
-        self.alignment_active = False
-        self.angle_history.clear()
-        self.get_logger().info(
-            f"Reloaded vehicle-center corridor: "
-            f"left={config['left']}; right={config['right']}"
         )
         half_band_px = abs(right_x - left_x) * width / 2.0
         polygon = self.corridor_polygon(width, height).astype(np.float32)
@@ -901,13 +1013,14 @@ class Yolov5CameraNode(Node):
                 f"size={msg.width}x{msg.height}, step={msg.step}, "
                 f"bytes={len(msg.data)}"
             )
+        with self.image_condition:
+            if self.pending_image is not None:
+                self.input_dropped += 1
+            self.pending_image = msg
+            self.image_condition.notify()
+
+    def process_image(self, msg):
         now = time.monotonic()
-        if (
-            self.args.max_fps > 0
-            and now - self.last_process_time < 1.0 / self.args.max_fps
-        ):
-            return
-        self.last_process_time = now
         self.reload_center_config_if_changed(now)
 
         try:
@@ -915,12 +1028,16 @@ class Yolov5CameraNode(Node):
             combined = CameraSubscriber.to_bgr(msg)
             frame = np.ascontiguousarray(self.select_eye(combined))
             original_height, original_width = frame.shape[:2]
+            decode_done = time.monotonic()
 
             resized, resize_ratio, (pad_x, pad_y) = letterbox(
                 frame,
                 (self.model_height, self.model_width),
             )
-            outputs = self.model.forward(bgr_to_nv12(resized))
+            model_input = bgr_to_nv12(resized)
+            preprocess_done = time.monotonic()
+            outputs = self.model.forward(model_input)
+            inference_done = time.monotonic()
             boxes, scores, class_ids = decode_yolov5(
                 outputs,
                 self.model_width,
@@ -1189,19 +1306,25 @@ class Yolov5CameraNode(Node):
             processing_ms = elapsed * 1000.0
             alignment["fps"] = float(self.smoothed_fps)
             alignment["processing_ms"] = float(processing_ms)
-            self.frames.update_alignment(alignment)
-            ok, encoded = cv2.imencode(
-                ".jpg",
-                frame,
-                [cv2.IMWRITE_JPEG_QUALITY, self.args.quality],
+            alignment["decode_ms"] = float((decode_done - started) * 1000.0)
+            alignment["preprocess_ms"] = float(
+                (preprocess_done - decode_done) * 1000.0
             )
-            if ok:
-                self.frames.update(encoded.tobytes())
-                self.completed_frames += 1
-                if self.completed_frames == 1:
-                    self.get_logger().info(
-                        "First inference and JPEG frame completed"
-                    )
+            alignment["inference_ms"] = float(
+                (inference_done - preprocess_done) * 1000.0
+            )
+            alignment["postprocess_ms"] = float(
+                (completed_now - inference_done) * 1000.0
+            )
+            alignment["jpeg_ms"] = float(self.jpeg_ms)
+            alignment["received_frames"] = int(self.received_frames)
+            alignment["input_dropped"] = int(self.input_dropped)
+            alignment["web_dropped"] = int(self.web_dropped)
+            self.frames.update_alignment(alignment)
+            self.queue_jpeg(frame)
+            self.completed_frames += 1
+            if self.completed_frames == 1:
+                self.get_logger().info("First inference frame completed")
             self.last_error = ""
         except Exception as exc:
             message = f"{type(exc).__name__}: {exc}"
@@ -1297,6 +1420,7 @@ def parse_args():
     )
     parser.add_argument("--calibration-interval", type=float, default=0.5)
     parser.add_argument("--quality", type=int, default=80, choices=range(1, 101))
+    parser.add_argument("--web-fps", type=float, default=10.0)
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8085)
     return parser.parse_args()
@@ -1328,6 +1452,8 @@ def main():
         raise ValueError("--align-angle-deg must be in (0.0, 30.0]")
     if not 1 <= args.angle_window <= 30:
         raise ValueError("--angle-window must be between 1 and 30")
+    if args.max_fps < 0.0 or args.web_fps < 0.0:
+        raise ValueError("--max-fps and --web-fps cannot be negative")
 
     frames = DistanceFrameStore()
     placeholder = np.zeros((360, 640, 3), dtype=np.uint8)
@@ -1362,6 +1488,7 @@ def main():
         server.serve_forever()
     finally:
         server.server_close()
+        node.stop_workers()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
