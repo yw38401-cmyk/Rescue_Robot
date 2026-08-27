@@ -1344,3 +1344,11 @@
 - 网页和5秒状态日志新增BPU前向耗时、JPEG耗时、输入丢弃和网页丢弃计数。默认StereoNet相机帧率仍保留10 FPS，未擅自提高已经过热验证的运行点；当前推理帧率仍受校正图话题实际发布速度约束。
 - Codex工作区Python对两份主程序执行`py_compile`通过，Git Bash对两份启动脚本执行`bash -n`通过，`git diff --check`通过；RDK上的BPU、ROS并发、实时帧率、温度以及`Ctrl+C`退出仍需实机复验。
 - 首次从Windows工作区上传后，RDK执行启动脚本报`/usr/bin/env: 'bash\r'`，确认为CRLF换行。仓库新增`.gitattributes`，强制所有`*.sh`以LF检出；RDK已有文件可用`sed -i 's/\r$//'`就地修复，不涉及模型、标定参数或视觉逻辑。
+
+## 2026-08-27 视觉搜索/深度两阶段架构第一版
+
+- 性能实测为总处理137.6 ms、BPU前向89.3 ms、后处理41.0 ms、实际6.43 FPS，证明StereoNet与YOLO同时常驻时BPU竞争是主瓶颈；JPEG仅5.1 ms，不再继续用网页限帧掩盖问题。
+- 主程序新增`search/depth`两种运行模式。搜索模式订阅`/image_combine_raw`，拆取并旋转左目，不订阅深度，以最大可搬运YOLO框作为最近候选；深度模式保持原StereoNet最近距离逻辑。浅蓝危险物资和安全区均不会成为切换目标。
+- 新增监督脚本在MIPI+YOLO搜索和StereoNet+YOLO深度之间切换。默认连续2帧对准后进入停车请求，必须收到`/tmp/ordinary_core_two_stage.stop_ack`才切换；深度目标连续丢失或强制请求时也采用相同停车门控。脚本仍不发送电机命令。
+- 搜索原图与深度校正图使用两份独立中心配置，新增原始左目搜索标定脚本和示例配置。快速切换时HTTP服务允许在同一8086端口重新绑定。
+- Codex工作区Python对主程序执行`py_compile`和AST结构断言通过，Git Bash对两个新启动脚本执行`bash -n`通过，`git diff --check`通过；本机没有`rclpy`、RDK OpenCV、BPU运行库和`shellcheck`，MIPI释放、StereoNet约数秒启动、BPU搜索帧率、浏览器恢复、温度保护、停车确认与反复切换仍须在RDK实机验证。

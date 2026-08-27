@@ -35,6 +35,13 @@ except ImportError:
 from camera_web import CameraSubscriber, FrameStore
 
 
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    """Allow the supervisor to rebind the same port after a phase switch."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 PAGE = """<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -66,9 +73,9 @@ PAGE = """<!doctype html>
       fetch('/targets.json',{cache:'no-store'}).then(r=>r.json()),
       fetch('/alignment.json',{cache:'no-store'}).then(r=>r.json())
     ]);
-    document.getElementById('targets').innerHTML=d.length?d.map(x=>`<tr><td>#${x.rank}</td><td>${x.z.toFixed(2)} m</td><td>${x.range.toFixed(2)} m</td><td>${x.samples}</td></tr>`).join(''):'<tr><td colspan="4">当前没有有效目标距离</td></tr>';
+    document.getElementById('targets').innerHTML=d.length?d.map(x=>`<tr><td>#${x.rank}</td><td>${x.z==null?'--':x.z.toFixed(2)+' m'}</td><td>${x.range==null?'--':x.range.toFixed(2)+' m'}</td><td>${x.samples||0}</td></tr>`).join(''):'<tr><td colspan="4">当前没有有效目标距离</td></tr>';
     const e=document.getElementById('alignment');e.className=a.state||'';e.textContent=a.message||'等待目标和深度数据';
-    document.getElementById('performance').textContent=`推理 ${(a.fps||0).toFixed(1)} FPS / ${(a.processing_ms||0).toFixed(1)} ms，BPU ${(a.inference_ms||0).toFixed(1)} ms，JPEG ${(a.jpeg_ms||0).toFixed(1)} ms，输入丢弃 ${a.input_dropped||0} 帧`;
+    document.getElementById('performance').textContent=`模式 ${a.operation_mode||'--'}，推理 ${(a.fps||0).toFixed(1)} FPS / ${(a.processing_ms||0).toFixed(1)} ms，BPU ${(a.inference_ms||0).toFixed(1)} ms，JPEG ${(a.jpeg_ms||0).toFixed(1)} ms，输入丢弃 ${a.input_dropped||0} 帧`;
   }catch(e){}}
   setInterval(refresh,300);refresh();
   </script>
@@ -630,7 +637,8 @@ class Yolov5CameraNode(Node):
 
         qos = reliable_qos() if args.qos == "reliable" else qos_profile_sensor_data
         self.create_subscription(Image, args.topic, self.on_image, qos)
-        self.create_subscription(Image, args.depth_topic, self.on_depth, qos)
+        if args.operation_mode == "depth":
+            self.create_subscription(Image, args.depth_topic, self.on_depth, qos)
         self.create_timer(5.0, self.report_status)
         self.inference_thread = threading.Thread(
             target=self.inference_loop,
@@ -645,7 +653,8 @@ class Yolov5CameraNode(Node):
         self.inference_thread.start()
         self.jpeg_thread.start()
         self.get_logger().info(
-            f"Waiting for {args.topic}; eye={args.eye}; qos={args.qos}"
+            f"Waiting for {args.topic}; mode={args.operation_mode}; "
+            f"eye={args.eye}; qos={args.qos}"
         )
         self.get_logger().info(
             "Preprocess: YOLOv5 letterbox, padding color=114"
@@ -789,9 +798,16 @@ class Yolov5CameraNode(Node):
         )
 
     def select_eye(self, combined):
-        # StereoNet publishes one rectified left image. Rotate only the display/
-        # inference image; depth stays in the official unrotated calibration grid.
-        return cv2.rotate(combined, cv2.ROTATE_180)
+        frame = combined
+        if self.args.combined:
+            half = combined.shape[0] // 2
+            if self.args.eye == "left":
+                frame = combined[:half]
+            elif self.args.eye == "right":
+                frame = combined[half : half * 2]
+        if self.args.rotate_180:
+            frame = cv2.rotate(frame, cv2.ROTATE_180)
+        return frame
 
     @staticmethod
     def line_x_at_y(points, y_normalized):
@@ -840,10 +856,16 @@ class Yolov5CameraNode(Node):
             self.alignment_active = False
             self.angle_history.clear()
             self.angle_target_name = None
+            waiting_message = (
+                "搜索阶段：等待可搬运YOLO目标"
+                if self.args.operation_mode == "search"
+                else "深度阶段：等待YOLO目标和有效双目深度"
+            )
             result = {
                 "state": "waiting",
-                "message": "等待YOLO目标和有效双目深度",
+                "message": waiting_message,
                 "aligned": False,
+                "operation_mode": self.args.operation_mode,
             }
             self.frames.update_alignment(result)
             return result
@@ -867,8 +889,12 @@ class Yolov5CameraNode(Node):
             self.angle_target_name = nearest["name"]
         self.angle_history.append(raw_angle_deg)
         angle_deg = float(np.median(np.asarray(self.angle_history)))
-        lateral_m = float(
-            nearest["z"] * math.tan(math.radians(angle_deg))
+        target_z = nearest.get("z")
+        target_range = nearest.get("range")
+        lateral_m = (
+            float(target_z * math.tan(math.radians(angle_deg)))
+            if target_z is not None
+            else None
         )
         half_band_px = abs(right_x - left_x) * width / 2.0
         polygon = self.corridor_polygon(width, height).astype(np.float32)
@@ -901,7 +927,7 @@ class Yolov5CameraNode(Node):
             if not self.alignment_active:
                 self.get_logger().warn(
                     f"ALIGNED nearest target: {nearest['name']}, "
-                    f"range={nearest['range']:.2f}m, error={error_px:+.1f}px"
+                    f"mode={self.args.operation_mode}, error={error_px:+.1f}px"
                 )
                 print("\a", end="", flush=True)
             self.alignment_active = True
@@ -909,11 +935,17 @@ class Yolov5CameraNode(Node):
 
         if self.alignment_active:
             state = "aligned"
-            message = (
-                f"已对准最近目标：{nearest['name']}  "
-                f"距离 {nearest['range']:.2f} m  角度 {raw_angle_deg:+.1f}°  "
-                f"偏差 {error_px:+.1f} px"
-            )
+            if target_range is None:
+                message = (
+                    f"搜索对准完成，必须停车后切换深度：{nearest['name']}  "
+                    f"角度 {raw_angle_deg:+.1f}°  偏差 {error_px:+.1f} px"
+                )
+            else:
+                message = (
+                    f"深度阶段目标：{nearest['name']}  "
+                    f"距离 {target_range:.2f} m  角度 {raw_angle_deg:+.1f}°  "
+                    f"偏差 {error_px:+.1f} px"
+                )
         elif error_px < 0:
             state = "left"
             message = (
@@ -931,16 +963,17 @@ class Yolov5CameraNode(Node):
             "state": state,
             "message": message,
             "aligned": bool(self.alignment_active),
+            "operation_mode": self.args.operation_mode,
             "name": nearest["name"],
-            "range": float(nearest["range"]),
-            "z": float(nearest["z"]),
+            "range": float(target_range) if target_range is not None else None,
+            "z": float(target_z) if target_z is not None else None,
             "center_x": float(center_x),
             "center_y": float(center_y),
             "axis_x": float(axis_x),
             "error_px": float(error_px),
             "raw_angle_deg": float(raw_angle_deg),
             "angle_deg": float(angle_deg),
-            "lateral_m": float(lateral_m),
+            "lateral_m": float(lateral_m) if lateral_m is not None else None,
             "tolerance_px": float(half_band_px),
             "box_inside_ratio": float(box_inside_ratio),
             "angle_tolerance_deg": float(self.args.align_angle_deg),
@@ -1054,6 +1087,7 @@ class Yolov5CameraNode(Node):
 
             measured_targets = []
             stereo_targets = []
+            search_targets = []
             accepted_targets = 0
             hazard_detected = False
             for index in selected:
@@ -1105,7 +1139,9 @@ class Yolov5CameraNode(Node):
 
                 material_id = COLOR_TO_MATERIAL_ID.get(detected_color)
                 color_accepted = material_id is not None
-                target_eligible = detected_color != "lightblue"
+                target_eligible = (
+                    detected_color != "lightblue" and class_id != 3
+                )
                 if color_accepted:
                     accepted_targets += 1
                     display_name = MATERIAL_NAMES[material_id]
@@ -1130,27 +1166,47 @@ class Yolov5CameraNode(Node):
                     measured_targets.append(
                         (size_px, distance_cm, score, box_width, box_height)
                     )
-                stereo_measurement = self.measure_detection(
-                    (x1, y1, x2, y2), (original_height, original_width), now
-                )
-                if stereo_measurement is not None and target_eligible:
-                    stereo_targets.append(
+                if target_eligible:
+                    search_targets.append(
                         {
                             "box": (x1, y1, x2, y2),
                             "name": display_name,
                             "score": score,
-                            **stereo_measurement,
+                            "size_px": size_px,
+                            "z": None,
+                            "range": None,
+                            "samples": 0,
                         }
                     )
+                if self.args.operation_mode == "depth":
+                    stereo_measurement = self.measure_detection(
+                        (x1, y1, x2, y2),
+                        (original_height, original_width),
+                        now,
+                    )
+                    if stereo_measurement is not None and target_eligible:
+                        stereo_targets.append(
+                            {
+                                "box": (x1, y1, x2, y2),
+                                "name": display_name,
+                                "score": score,
+                                **stereo_measurement,
+                            }
+                        )
                 cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
 
             self.draw_vehicle_center(frame)
 
-            # The closest YOLO detection with valid StereoNet depth is the only
-            # target used for vehicle-centerline alignment. Color remains an
-            # independent safety/display result and does not hide YOLO targets.
-            stereo_targets.sort(key=lambda item: item["range"])
-            nearest_targets = stereo_targets[: min(1, self.args.depth_targets)]
+            if self.args.operation_mode == "search":
+                # Without depth, the largest eligible box is the most useful
+                # nearest-target proxy. The depth phase will verify real range.
+                search_targets.sort(key=lambda item: item["size_px"], reverse=True)
+                nearest_targets = search_targets[:1]
+            else:
+                stereo_targets.sort(key=lambda item: item["range"])
+                nearest_targets = stereo_targets[
+                    : min(1, self.args.depth_targets)
+                ]
             nearest = nearest_targets[0] if nearest_targets else None
             alignment = self.update_nearest_alignment(
                 nearest,
@@ -1186,7 +1242,11 @@ class Yolov5CameraNode(Node):
 
             for rank, target in enumerate(nearest_targets, start=1):
                 x1, y1, _x2, y2 = target["box"]
-                label = f"#{rank} {target['range']:.2f}m"
+                label = (
+                    f"#{rank} SEARCH"
+                    if target["range"] is None
+                    else f"#{rank} {target['range']:.2f}m"
+                )
                 text_y = y1 - 4 if y1 >= 16 else min(original_height - 4, y2 + 13)
                 # A thin black outline keeps the small label readable without
                 # covering the scene with a solid background rectangle.
@@ -1374,6 +1434,11 @@ class Yolov5CameraNode(Node):
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--operation-mode",
+        choices=("search", "depth"),
+        default="depth",
+    )
     parser.add_argument("--topic", default="/StereoNetNode/rectified_image")
     parser.add_argument("--depth-topic", default="/StereoNetNode/stereonet_depth")
     parser.add_argument(
@@ -1384,6 +1449,17 @@ def parse_args():
         ),
     )
     parser.add_argument("--eye", choices=("left", "right", "both"), default="left")
+    parser.add_argument(
+        "--combined",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="split a vertically combined dual-camera topic before inference",
+    )
+    parser.add_argument(
+        "--rotate-180",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
     parser.add_argument("--qos", choices=("reliable", "sensor"), default="reliable")
     parser.add_argument("--score", type=float, default=0.25)
     parser.add_argument("--nms", type=float, default=0.45)
@@ -1474,7 +1550,7 @@ def main():
     node = Yolov5CameraNode(args, frames)
     spin_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     spin_thread.start()
-    server = ThreadingHTTPServer(
+    server = ReusableThreadingHTTPServer(
         (args.host, args.port), make_clean_handler(frames, PAGE)
     )
 

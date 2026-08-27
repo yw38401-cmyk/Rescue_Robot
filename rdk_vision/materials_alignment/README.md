@@ -21,6 +21,8 @@ YOLO与对准逻辑，另一个线程负责网页JPEG压缩。处理速度短时
 
 - `ordinary_core_nearest_align_web.py`：识别、深度、目标选择、对准判断和网页服务。
 - `start_ordinary_core_nearest_align.sh`：一键启动 StereoNet 和主程序，包含温度保护。
+- `start_ordinary_core_two_stage.sh`：高速YOLO搜索与低速StereoNet深度之间自动切换的安全监督脚本。
+- `start_vehicle_center_search_range_web.sh`：在高速原始左目坐标系中标定搜索阶段中心范围。
 - `ordinary_core_static_angle_web.py`：静止物块相对车身中轴角度、距离和横向偏移测试页面。
 - `start_ordinary_core_static_angle.sh`：一键启动静止角度测试，默认端口8088。
 - `vehicle_center_range_web.py`：在网页上通过四个任意控制点标定左右中心边界。
@@ -38,6 +40,8 @@ ssh sunrise@10.62.87.204 "mkdir -p /home/sunrise/gs132_web/models"
 
 scp .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
     .\rdk_vision\materials_alignment\start_ordinary_core_nearest_align.sh `
+    .\rdk_vision\materials_alignment\start_ordinary_core_two_stage.sh `
+    .\rdk_vision\materials_alignment\start_vehicle_center_search_range_web.sh `
     .\rdk_vision\materials_alignment\ordinary_core_static_angle_web.py `
     .\rdk_vision\materials_alignment\start_ordinary_core_static_angle.sh `
     .\rdk_vision\materials_alignment\vehicle_center_range_web.py `
@@ -159,6 +163,62 @@ sudo env ANGLE_WINDOW=7 ./start_ordinary_core_static_angle.sh
 ```
 
 该角度是基于当前校正画面、手工车辆中轴线和`fx`计算的静态视觉偏角，不是经过转台或全外参标定的绝对测角结果。
+
+## 两阶段高速搜索与深度逼近
+
+两阶段程序不会让StereoNet在搜索时持续占用BPU：
+
+1. `SEARCH`：双目MIPI原始合帧以30 FPS输入，只在左目运行YOLO。无深度时用最大的可搬运检测框作为最近目标候选；浅蓝危险物资和`safe_zone`不会成为目标。
+2. 搜索目标连续两帧满足中心范围与角度条件后进入`SEARCH_ALIGNED_STOP_REQUIRED`。默认必须由电控确认底盘已经停车，程序才会释放MIPI相机。
+3. `DEPTH`：启动StereoNet和低速YOLO，恢复真实深度、最近目标和逼近所需距离。
+4. 深度阶段连续丢失目标默认8次轮询，或收到强制搜索请求后，进入`TARGET_LOST_STOP_REQUIRED`；再次确认停车后关闭StereoNet并返回搜索。
+
+原始搜索画面是`1280×1088`，StereoNet校正画面是`640×352`，两者严禁共用中心线配置。首次运行前先部署示例搜索配置：
+
+```powershell
+scp .\rdk_vision\materials_alignment\config\vehicle_center_search_config.example.json `
+    sunrise@10.62.87.204:/home/sunrise/gs132_web/vehicle_center_search_config.json
+```
+
+然后在RDK启动搜索坐标系标定：
+
+```bash
+cd /home/sunrise/gs132_web
+chmod +x start_vehicle_center_search_range_web.sh
+sudo ./start_vehicle_center_search_range_web.sh
+```
+
+浏览器打开`http://10.62.87.204:8089`，在高速原始左目上重新拖动四个边界点并保存。不要用现有深度配置直接覆盖它。
+
+视觉单独测试时还没有电控停车确认，可显式关闭确认门槛：
+
+```bash
+cd /home/sunrise/gs132_web
+chmod +x start_ordinary_core_two_stage.sh
+sudo env REQUIRE_STOP_ACK=0 ./start_ordinary_core_two_stage.sh
+```
+
+网页仍使用`http://10.62.87.204:8086`。模式切换时相机和网页会暂时退出，StereoNet默认约需数秒启动；同一端口随后自动恢复，浏览器可能需要刷新。
+
+正式联调必须使用默认`REQUIRE_STOP_ACK=1`。监督脚本把当前阶段写入：
+
+```text
+/tmp/ordinary_core_two_stage.phase
+```
+
+电控看到`SEARCH_ALIGNED_STOP_REQUIRED`或`TARGET_LOST_STOP_REQUIRED`后，应先发送可靠停车命令并验证停车，再创建一次性确认文件：
+
+```bash
+touch /tmp/ordinary_core_two_stage.stop_ack
+```
+
+该文件只是当前视觉联调门控，不是最终UART协议。需要强制从深度返回搜索时创建：
+
+```bash
+touch /tmp/ordinary_core_two_stage.force_search
+```
+
+搜索阶段默认`SEARCH_FX=469.1184764`只是按640到1280像素宽度进行的首阶缩放，足够用于中心范围与近零角度判定，但不能视为已完成绝对角度外参标定。
 
 ## 停止与故障处理
 
