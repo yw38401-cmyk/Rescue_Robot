@@ -700,13 +700,18 @@ class Yolov5CameraNode(Node):
         """Run YOLO on the newest available image and never on stale backlog."""
         while not self.stop_event.is_set():
             with self.image_condition:
-                self.image_condition.wait_for(
+                image_ready = self.image_condition.wait_for(
                     lambda: self.pending_image is not None
                     or self.stop_event.is_set(),
                     timeout=0.5,
                 )
                 if self.stop_event.is_set():
                     break
+                # A slow first MIPI frame can legitimately exceed this
+                # timeout.  An empty slot means "keep waiting", not a ROS
+                # image message that can be sent to the decoder.
+                if not image_ready or self.pending_image is None:
+                    continue
                 msg = self.pending_image
                 self.pending_image = None
 
@@ -726,6 +731,8 @@ class Yolov5CameraNode(Node):
             self.process_image(msg)
 
     def queue_jpeg(self, frame):
+        if frame is None or frame.size == 0:
+            return
         with self.jpeg_condition:
             if self.pending_jpeg_frame is not None:
                 self.web_dropped += 1
@@ -737,13 +744,15 @@ class Yolov5CameraNode(Node):
         last_encode_time = 0.0
         while not self.stop_event.is_set():
             with self.jpeg_condition:
-                self.jpeg_condition.wait_for(
+                jpeg_ready = self.jpeg_condition.wait_for(
                     lambda: self.pending_jpeg_frame is not None
                     or self.stop_event.is_set(),
                     timeout=0.5,
                 )
                 if self.stop_event.is_set():
                     break
+                if not jpeg_ready or self.pending_jpeg_frame is None:
+                    continue
                 frame = self.pending_jpeg_frame
                 self.pending_jpeg_frame = None
 
@@ -1062,6 +1071,8 @@ class Yolov5CameraNode(Node):
             self.image_condition.notify()
 
     def process_image(self, msg):
+        if msg is None:
+            return
         now = time.monotonic()
         self.reload_center_config_if_changed(now)
 
