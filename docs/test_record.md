@@ -1343,3 +1343,4 @@
 - JPEG编码独立限速，默认`WEB_FPS=10`；推理和中心线判定不再等待网页压缩。StereoNet深度回调由ROS线程独立更新，不再被整段图像推理回调阻塞。
 - 网页和5秒状态日志新增BPU前向耗时、JPEG耗时、输入丢弃和网页丢弃计数。默认StereoNet相机帧率仍保留10 FPS，未擅自提高已经过热验证的运行点；当前推理帧率仍受校正图话题实际发布速度约束。
 - Codex工作区Python对两份主程序执行`py_compile`通过，Git Bash对两份启动脚本执行`bash -n`通过，`git diff --check`通过；RDK上的BPU、ROS并发、实时帧率、温度以及`Ctrl+C`退出仍需实机复验。
+- 首次从Windows工作区上传后，RDK执行启动脚本报`/usr/bin/env: 'bash\r'`，确认为CRLF换行。仓库新增`.gitattributes`，强制所有`*.sh`以LF检出；RDK已有文件可用`sed -i 's/\r$//'`就地修复，不涉及模型、标定参数或视觉逻辑。
