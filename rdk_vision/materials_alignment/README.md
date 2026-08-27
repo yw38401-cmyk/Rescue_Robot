@@ -198,7 +198,7 @@ chmod +x start_ordinary_core_two_stage.sh
 sudo env REQUIRE_STOP_ACK=0 ./start_ordinary_core_two_stage.sh
 ```
 
-网页仍使用`http://10.62.87.204:8086`。模式切换时相机和网页会暂时退出，StereoNet默认约需数秒启动；同一端口随后自动恢复，浏览器可能需要刷新。
+网页仍使用`http://10.62.87.204:8086`。模式切换时相机和网页服务会暂时退出，StereoNet默认约需数秒启动；同一端口随后恢复，已加载页面的MJPEG画面会每秒尝试自动重连。若浏览器自身停止重试，再手动刷新一次。
 
 正式联调必须使用默认`REQUIRE_STOP_ACK=1`。监督脚本把当前阶段写入：
 

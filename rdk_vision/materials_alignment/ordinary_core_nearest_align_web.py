@@ -64,7 +64,7 @@ PAGE = """<!doctype html>
   <div class="legend"><span><i class="dot" style="border-color:#00dc00"></i>普通</span><span><i class="dot" style="border-color:#ff7800"></i>核心/伤员</span><span><i class="dot" style="border-color:#ff0000"></i>危险</span><span><i class="dot" style="border-color:#ffff00"></i>待确认</span></div>
   <div id="alignment">等待目标和深度数据</div>
   <div class="note" id="performance">推理帧率 -- FPS，处理耗时 -- ms</div>
-  <img src="/stream.mjpg" alt="等待相机画面……">
+  <img id="video" src="/stream.mjpg" alt="等待相机画面……">
   <div class="note">目标中心点必须位于青色和橙色边界之间，并且相对车身中轴角度接近0°；框内覆盖率只作观察，不参与判定</div>
   <table><thead><tr><th>顺序</th><th>前向深度 Z</th><th>相机直线距离 R</th><th>有效深度点</th></tr></thead><tbody id="targets"><tr><td colspan="4">等待数据</td></tr></tbody></table>
   <script>
@@ -77,6 +77,15 @@ PAGE = """<!doctype html>
     const e=document.getElementById('alignment');e.className=a.state||'';e.textContent=a.message||'等待目标和深度数据';
     document.getElementById('performance').textContent=`模式 ${a.operation_mode||'--'}，推理 ${(a.fps||0).toFixed(1)} FPS / ${(a.processing_ms||0).toFixed(1)} ms，BPU ${(a.inference_ms||0).toFixed(1)} ms，JPEG ${(a.jpeg_ms||0).toFixed(1)} ms，输入丢弃 ${a.input_dropped||0} 帧`;
   }catch(e){}}
+  const video=document.getElementById('video');
+  let reconnectTimer=null;
+  video.addEventListener('error',()=>{
+    if(reconnectTimer!==null)return;
+    reconnectTimer=setTimeout(()=>{
+      reconnectTimer=null;
+      video.src='/stream.mjpg?t='+Date.now();
+    },1000);
+  });
   setInterval(refresh,300);refresh();
   </script>
 </main></body></html>""".encode("utf-8")

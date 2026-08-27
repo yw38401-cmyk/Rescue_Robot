@@ -1351,4 +1351,5 @@
 - 主程序新增`search/depth`两种运行模式。搜索模式订阅`/image_combine_raw`，拆取并旋转左目，不订阅深度，以最大可搬运YOLO框作为最近候选；深度模式保持原StereoNet最近距离逻辑。浅蓝危险物资和安全区均不会成为切换目标。
 - 新增监督脚本在MIPI+YOLO搜索和StereoNet+YOLO深度之间切换。默认连续2帧对准后进入停车请求，必须收到`/tmp/ordinary_core_two_stage.stop_ack`才切换；深度目标连续丢失或强制请求时也采用相同停车门控。脚本仍不发送电机命令。
 - 搜索原图与深度校正图使用两份独立中心配置，新增原始左目搜索标定脚本和示例配置。快速切换时HTTP服务允许在同一8086端口重新绑定。
+- 网页MJPEG连接在阶段切换断开后每秒自动重连同一8086端口，避免StereoNet启动完成后必须人工刷新；浏览器具体断流事件行为仍待RDK实机验证。
 - Codex工作区Python对主程序执行`py_compile`和AST结构断言通过，Git Bash对两个新启动脚本执行`bash -n`通过，`git diff --check`通过；本机没有`rclpy`、RDK OpenCV、BPU运行库和`shellcheck`，MIPI释放、StereoNet约数秒启动、BPU搜索帧率、浏览器恢复、温度保护、停车确认与反复切换仍须在RDK实机验证。
