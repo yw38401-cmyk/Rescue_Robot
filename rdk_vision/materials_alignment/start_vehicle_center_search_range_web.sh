@@ -40,4 +40,3 @@ WEB_PID=$!
 echo "Search-center calibration: http://<RDK-IP>:$PORT"
 echo "Configuration: $CONFIG"
 wait -n "$CAMERA_PID" "$WEB_PID"
-
