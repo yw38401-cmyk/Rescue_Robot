@@ -567,6 +567,11 @@ class Yolov5CameraNode(Node):
         self.center_config_path, self.center_config = load_center_config(
             args.center_config
         )
+        self.center_config_mtime_ns = (
+            self.center_config_path.stat().st_mtime_ns
+        )
+        self.last_center_config_check = 0.0
+        self.last_center_config_error = ""
         self.last_error = ""
         self.last_process_time = 0.0
         self.smoothed_fps = 0.0
@@ -719,6 +724,40 @@ class Yolov5CameraNode(Node):
         lateral_m = float(
             nearest["z"] * math.tan(math.radians(angle_deg))
         )
+
+    def reload_center_config_if_changed(self, now):
+        """Hot-reload corridor points saved by the calibration web page."""
+        if now - self.last_center_config_check < 0.25:
+            return
+        self.last_center_config_check = now
+        try:
+            mtime_ns = self.center_config_path.stat().st_mtime_ns
+            if mtime_ns == self.center_config_mtime_ns:
+                return
+            config_path, config = load_center_config(
+                self.center_config_path
+            )
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            message = str(exc)
+            if message != self.last_center_config_error:
+                self.get_logger().warning(
+                    f"Center configuration reload failed; keeping the "
+                    f"last valid values: {message}"
+                )
+                self.last_center_config_error = message
+            return
+
+        self.center_config_path = config_path
+        self.center_config = config
+        self.center_config_mtime_ns = mtime_ns
+        self.last_center_config_error = ""
+        self.aligned_frames = 0
+        self.alignment_active = False
+        self.angle_history.clear()
+        self.get_logger().info(
+            f"Reloaded vehicle-center corridor: "
+            f"left={config['left']}; right={config['right']}"
+        )
         half_band_px = abs(right_x - left_x) * width / 2.0
         polygon = self.corridor_polygon(width, height).astype(np.float32)
         signed_distance = cv2.pointPolygonTest(
@@ -869,6 +908,7 @@ class Yolov5CameraNode(Node):
         ):
             return
         self.last_process_time = now
+        self.reload_center_config_if_changed(now)
 
         try:
             started = time.monotonic()
