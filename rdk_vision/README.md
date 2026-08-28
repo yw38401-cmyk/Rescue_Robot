@@ -4,10 +4,22 @@
 
 当前实现：
 当前整车完成度和推荐开发顺序见`../docs/current_development_status.md`。本目录的自主策略必须作为`../rdk_control/`的模式客户端运行；在统一STM32执行器、关键安全保护和视觉闭环完成前，不直接开放无人看护实车运动。
--物资、安全区视觉判断
+- 物资和安全区视觉判断。
 - [`materials_alignment/`](materials_alignment/)：比赛物资识别、StereoNet 深度、最近可搬运目标选择，以及车辆中心范围对准提醒。
 - 同目录提供车辆中心范围的网页标定工具。
 - 网页实时显示识别画面、处理帧率、处理耗时、目标深度和对准状态。
+
+当前纯视觉调试推荐入口是
+[`materials_alignment/start_ordinary_core_triggered_depth.sh`](materials_alignment/start_ordinary_core_triggered_depth.sh)：
+MIPI相机和网页常驻，SEARCH使用YOLO+HSV获取目标后转为高速YOLO跟踪，目标进入中心范围时只向StereoNet门控输入短突发图像测距，不连接电控。RDK端启动命令为：
+
+```bash
+cd /home/sunrise/gs132_web
+sudo ./start_ordinary_core_triggered_depth.sh
+```
+
+完整的PowerShell部署、MobaXterm启动、双终端诊断、远端中心宽度参数和安全停止方法见
+[`materials_alignment/README.md`](materials_alignment/README.md#纯视觉触发式深度mipi常驻)。
 
 尚未实现：
 - 伤员及其他赛项目标的完整识别覆盖。

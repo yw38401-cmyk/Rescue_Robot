@@ -16,8 +16,10 @@ ANGLE_WINDOW="${ANGLE_WINDOW:-5}"
 SEARCH_CONFIG="${SEARCH_CONFIG:-$SCRIPT_DIR/vehicle_center_search_config.json}"
 SEARCH_CAMERA_FPS="${SEARCH_CAMERA_FPS:-30.0}"
 SEARCH_MAX_FPS="${SEARCH_MAX_FPS:-30}"
-SEARCH_WEB_FPS="${SEARCH_WEB_FPS:-15}"
+SEARCH_WEB_FPS="${SEARCH_WEB_FPS:-5}"
 SEARCH_PROCESSING_WIDTH="${SEARCH_PROCESSING_WIDTH:-640}"
+SEARCH_MAX_DET="${SEARCH_MAX_DET:-12}"
+SEARCH_JPEG_QUALITY="${SEARCH_JPEG_QUALITY:-70}"
 # Search keeps the calibrated 1280x1088 left-eye field of view but processes
 # an aspect-preserving 640x544 copy.  The normalized corridor is unchanged,
 # while fx scales back to the 640-pixel value.
@@ -35,7 +37,7 @@ CY="${CY:-175.5910811}"
 BASELINE="${BASELINE:-0.07997995}"
 
 POLL_SEC="${POLL_SEC:-0.20}"
-DEPTH_WARMUP_SEC="${DEPTH_WARMUP_SEC:-8}"
+DEPTH_WARMUP_SEC="${DEPTH_WARMUP_SEC:-3}"
 DEPTH_LOST_POLLS="${DEPTH_LOST_POLLS:-8}"
 STOP_SETTLE_SEC="${STOP_SETTLE_SEC:-1.0}"
 REQUIRE_STOP_ACK="${REQUIRE_STOP_ACK:-1}"
@@ -166,7 +168,7 @@ start_search_phase() {
     -p device_mode:=dual -p dual_combine:=1 \
     -p image_width:=1280 -p image_height:=1088 \
     -p framerate:="$SEARCH_CAMERA_FPS" \
-    -p rotation:=90.0 -p cal_rotation:=90.0 \
+    -p rotation:=270.0 -p cal_rotation:=270.0 \
     -p gdc_enable:=False -p lpwm_enable:=True \
     -p frame_ts_type:=realtime -p out_format:=nv12 \
     -p channel:=2 -p channel2:=0 --log-level ERROR &
@@ -178,11 +180,12 @@ start_search_phase() {
   }
 
   python3 -u "$APP_SCRIPT" \
-    --operation-mode search --topic /image_left_raw \
-    --no-combined --rotate-180 --eye left \
+    --operation-mode search --topic /image_combine_raw \
+    --combined --no-rotate-180 --eye left \
     --model "$MODEL" --score "$SCORE" --nms "$NMS" \
     --max-fps "$SEARCH_MAX_FPS" --web-fps "$SEARCH_WEB_FPS" \
     --processing-width "$SEARCH_PROCESSING_WIDTH" \
+    --max-det "$SEARCH_MAX_DET" --quality "$SEARCH_JPEG_QUALITY" \
     --center-config "$SEARCH_CONFIG" --fx "$SEARCH_FX" \
     --align-confirm-frames "$ALIGN_CONFIRM_FRAMES" \
     --align-angle-deg "$ALIGN_ANGLE_DEG" --angle-window "$ANGLE_WINDOW" \
@@ -193,17 +196,23 @@ start_search_phase() {
     echo "Search YOLO application failed during startup." >&2
     return 1
   }
+  kill -0 "$CAMERA_PID" 2>/dev/null || {
+    echo "Search MIPI camera exited before publishing stable frames." >&2
+    return 1
+  }
   set_phase "SEARCH"
 }
 
 wait_for_search_alignment() {
   local aligned
-  while kill -0 "$APP_PID" 2>/dev/null; do
+  while kill -0 "$APP_PID" 2>/dev/null && kill -0 "$CAMERA_PID" 2>/dev/null; do
     temperature_safe || return 1
     aligned="$(read_alignment_field aligned || true)"
     [[ "$aligned" == "1" ]] && return 0
     sleep "$POLL_SEC"
   done
+  kill -0 "$CAMERA_PID" 2>/dev/null || \
+    echo "Search MIPI camera died; stop instead of waiting forever for frames." >&2
   return 1
 }
 
@@ -255,7 +264,10 @@ wait_for_depth_loss() {
       return 0
     fi
     state="$(read_alignment_field state || true)"
-    if [[ "$state" == "waiting" ]]; then
+    if [[ "$state" == "hazard_rejected" ]]; then
+      echo "Centered light-blue hazard rejected; return to SEARCH." >&2
+      return 0
+    elif [[ "$state" == "waiting" ]]; then
       ((lost_polls += 1))
       (( lost_polls >= DEPTH_LOST_POLLS )) && return 0
     else
@@ -272,7 +284,7 @@ for required in "$APP_SCRIPT" "$MODEL" "$SEARCH_CONFIG" "$DEPTH_CONFIG"; do
     exit 1
   }
 done
-python3 -m py_compile "$APP_SCRIPT"
+python3 -m py_compile "$APP_SCRIPT" "$SCRIPT_DIR/search_nv12.py"
 
 if pgrep -x mipi_cam >/dev/null 2>&1 || \
    pgrep -f '/stereonet_model_node( |$)' >/dev/null 2>&1; then

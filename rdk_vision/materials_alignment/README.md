@@ -34,10 +34,10 @@ YOLO与对准逻辑，另一个线程负责网页JPEG压缩。处理速度短时
 
 ## RDK 部署
 
-下面命令在 Windows PowerShell 执行，RDK 当前地址为 `10.62.87.204`：
+下面命令在 Windows PowerShell 执行，RDK 当前地址为 `172.20.10.6`：
 
 ```powershell
-ssh sunrise@10.62.87.204 "mkdir -p /home/sunrise/gs132_web/models"
+ssh sunrise@172.20.10.6 "mkdir -p /home/sunrise/gs132_web/models"
 
 scp .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
     .\rdk_vision\materials_alignment\start_ordinary_core_nearest_align.sh `
@@ -48,14 +48,14 @@ scp .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
     .\rdk_vision\materials_alignment\vehicle_center_range_web.py `
     .\rdk_vision\materials_alignment\start_vehicle_center_range_web.sh `
     .\rdk_vision\materials_alignment\camera_web.py `
-    sunrise@10.62.87.204:/home/sunrise/gs132_web/
+    sunrise@172.20.10.6:/home/sunrise/gs132_web/
 ```
 
 首次部署示例配置时执行：
 
 ```powershell
 scp .\rdk_vision\materials_alignment\config\vehicle_center_range_config.example.json `
-    sunrise@10.62.87.204:/home/sunrise/gs132_web/vehicle_center_range_config.json
+    sunrise@172.20.10.6:/home/sunrise/gs132_web/vehicle_center_range_config.json
 ```
 
 如果 RDK 上已有经过实车标定的 `vehicle_center_range_config.json`，不要执行上一条覆盖命令。
@@ -64,7 +64,7 @@ scp .\rdk_vision\materials_alignment\config\vehicle_center_range_config.example.
 
 ```powershell
 scp .\competition_four_classes_yolov5s_v1_640x640_nv12.bin `
-    sunrise@10.62.87.204:/home/sunrise/gs132_web/models/
+    sunrise@172.20.10.6:/home/sunrise/gs132_web/models/
 ```
 
 请先在保存模型的本机目录中执行这条命令。RDK 上已存在并通过 `hrt_model_exec model_info` 检查时无需重复上传。
@@ -82,7 +82,7 @@ sudo ./start_vehicle_center_range_web.sh
 电脑浏览器打开：
 
 ```text
-http://10.62.87.204:8087
+http://172.20.10.6:8087
 ```
 
 拖动 `L1/L2` 和 `R1/R2` 四个点，使两条边界覆盖小车中轴线上摆放的物资。参数会保存到：
@@ -111,7 +111,7 @@ sudo ./start_ordinary_core_nearest_align.sh
 电脑浏览器打开：
 
 ```text
-http://10.62.87.204:8086
+http://172.20.10.6:8086
 ```
 
 当前默认值：
@@ -154,7 +154,7 @@ sudo ./start_ordinary_core_static_angle.sh
 电脑浏览器打开：
 
 ```text
-http://10.62.87.204:8088
+http://172.20.10.6:8088
 ```
 
 页面显示最近物块的相对角度、直线距离、估算横向偏移和检测框区域覆盖率。可用`ANGLE_WINDOW`调整中值窗口，例如：
@@ -169,16 +169,17 @@ sudo env ANGLE_WINDOW=7 ./start_ordinary_core_static_angle.sh
 
 两阶段程序不会让StereoNet在搜索时持续占用BPU：
 
-1. `SEARCH`：双目MIPI以30 FPS采集，程序直接订阅`/image_left_raw`，不再转换整张双目合帧。原始`1280×1088`左目保持相同视场和宽高比，再等比例缩为`640×544`执行YOLO、颜色判断和绘制。无深度时用最大的可搬运检测框作为最近目标候选；浅蓝危险物资和`safe_zone`不会成为目标。
-2. 搜索目标连续两帧满足中心范围与角度条件后进入`SEARCH_ALIGNED_STOP_REQUIRED`。默认必须由电控确认底盘已经停车，程序才会释放MIPI相机。
-3. `DEPTH`：启动StereoNet和低速YOLO，恢复真实深度、最近目标和逼近所需距离。
-4. 深度阶段连续丢失目标默认8次轮询，或收到强制搜索请求后，进入`TARGET_LOST_STOP_REQUIRED`；再次确认停车后关闭StereoNet并返回搜索。
+1. `SEARCH`：双目MIPI以30 FPS采集，只运行相机、YOLO和中心线判断，不启动StereoNet。程序直接在NV12的Y/UV平面完成180°旋转、缩放和YOLO补边，避免`1280×1088 NV12→BGR→NV12`往返转换；只把`640×544`小图转成BGR供低帧率网页显示。
+2. 搜索阶段不测距、不做HSV颜色复核、不维护距离历史，也不寻找“最近目标”。`safe_zone`类别直接排除；其余物资检测框中优先锁定横向最接近车身中轴线的一个，后续帧用框重叠保持锁定。由于模型没有独立的浅蓝危险物类别，危险方块在SEARCH中可能暂作候选，必须在后续确认阶段排除。
+3. 锁定目标的检测框中心连续两帧进入标定中心范围后进入`SEARCH_ALIGNED_STOP_REQUIRED`；SEARCH不再叠加额外角度门槛。默认必须由电控确认底盘已经停车，程序才会释放MIPI相机。
+4. `DEPTH`：此时才启动StereoNet和低速YOLO，执行颜色/深度确认和逼近所需距离测量。
+5. 深度阶段连续丢失目标默认8次轮询，或收到强制搜索请求后，进入`TARGET_LOST_STOP_REQUIRED`；再次确认停车后关闭StereoNet并返回搜索。
 
 原始搜索画面是`1280×1088`，StereoNet校正画面是`640×352`，两者严禁共用中心线配置。原始左目已经完成过实车标定，不需要重新拖点；部署已恢复的配置：
 
 ```powershell
 scp .\rdk_vision\materials_alignment\config\vehicle_center_search_config_1280x1088.json `
-    sunrise@10.62.87.204:/home/sunrise/gs132_web/vehicle_center_search_config.json
+    sunrise@172.20.10.6:/home/sunrise/gs132_web/vehicle_center_search_config.json
 ```
 
 该文件固定使用标定页图片中显示的归一化点位：`L1=(0.5383,0.0000)`、`L2=(0.0976,0.9064)`、`R1=(0.5282,0.0000)`、`R2=(0.4090,1.0000)`。它只用于旋转后的原始左目搜索画面。搜索处理图是原图的等比例缩放，因此归一化点位无需重新标定。
@@ -191,7 +192,7 @@ chmod +x start_vehicle_center_search_range_web.sh
 sudo ./start_vehicle_center_search_range_web.sh
 ```
 
-浏览器打开`http://10.62.87.204:8089`检查两条边界是否覆盖原先标定范围。只有相机安装位置发生变化时才重新拖动保存。不要用现有深度配置覆盖它。
+浏览器打开`http://172.20.10.6:8089`检查两条边界是否覆盖原先标定范围。只有相机安装位置发生变化时才重新拖动保存。不要用现有深度配置覆盖它。
 
 视觉单独测试时还没有电控停车确认，可显式关闭确认门槛：
 
@@ -201,7 +202,9 @@ chmod +x start_ordinary_core_two_stage.sh
 sudo env REQUIRE_STOP_ACK=0 ./start_ordinary_core_two_stage.sh
 ```
 
-网页仍使用`http://10.62.87.204:8086`。模式切换时相机和网页服务会暂时退出，StereoNet默认约需数秒启动；同一端口随后恢复，已加载页面的MJPEG画面会每秒尝试自动重连。若浏览器自身停止重试，再手动刷新一次。
+网页仍使用`http://172.20.10.6:8086`。模式切换时相机和网页服务会暂时退出，StereoNet默认约需数秒启动；同一端口随后恢复，已加载页面的MJPEG画面会每秒尝试自动重连。若浏览器自身停止重试，再手动刷新一次。
+
+SEARCH默认推理上限为30 FPS，网页只编码5 FPS、JPEG质量70，并把NMS最终候选限制为12个，以优先保障对准判断。网页帧率低不代表YOLO推理帧率低，应以页面中的“推理 FPS / 处理耗时”或`alignment.json`为准。需要测纯推理上限时可用`SEARCH_WEB_FPS=-1`完全关闭JPEG编码；`SEARCH_WEB_FPS=0`表示不限速编码，不要用于性能测试。
 
 正式联调必须使用默认`REQUIRE_STOP_ACK=1`。监督脚本把当前阶段写入：
 
@@ -221,11 +224,167 @@ touch /tmp/ordinary_core_two_stage.stop_ack
 touch /tmp/ordinary_core_two_stage.force_search
 ```
 
-搜索阶段默认`SEARCH_FX=469.1184764`只是按640到1280像素宽度进行的首阶缩放，足够用于中心范围与近零角度判定，但不能视为已完成绝对角度外参标定。
+搜索处理图宽度为640像素，默认`SEARCH_FX=234.5592382`与该处理宽度对应，足够用于中心范围与近零角度诊断，但不能视为已完成相机到车体的绝对角度外参标定。
+
+## 纯视觉触发式深度（MIPI常驻）
+
+`start_ordinary_core_triggered_depth.sh`用于当前纯视觉验证，不连接电控，也不发送任何运动指令。它与旧两阶段脚本的关键区别是：
+
+1. `mipi_cam`只在脚本启动时创建一次，SEARCH/DEPTH切换不停止、不重启相机。
+2. StereoNet进程预先加载，但SEARCH阶段订阅的是独立门控话题，没有图像输入，因此不会持续执行深度推理。
+3. SEARCH的8086网页、ROS订阅和模型全程常驻。目标连续两帧进入中心范围后，只暂停YOLO/BPU前向；原始NV12预览仍按网页帧率刷新，因此浏览器不会断流或重新连接。
+4. DEPTH确认节点常驻内部端口8087等待数据；仅在门控打开时取得默认6帧、5 FPS的短突发。取得3个独立且稳定的距离样本后立即恢复SEARCH推理。浅蓝危险物资会写入`hazard_rejected`结果并返回SEARCH。
+5. 为防止同一居中物资反复触发，恢复SEARCH后必须先连续3次观察到目标离开中心范围，才重新布防。
+
+SEARCH内部再分成两个子阶段，以兼顾颜色可靠性和对准帧率：
+
+- `acquire_color`：使用YOLO候选框，并只在每个小框内部执行HSV颜色确认。浅蓝框显示为危险但绝不锁定；绿色、黑色和橙色框才允许锁定。橙色伤员在该阶段可使用默认`0.12`的较低YOLO分数，但必须由橙色HSV确认。
+- `track_align`：锁定后停止HSV颜色判断，忽略YOLO后续类别抖动，只用检测框IoU跟踪同一物资并执行中心线判断。中心线两次有效确认之间默认允许1帧YOLO掉框；掉框帧本身不算对准。连续丢框默认3帧后解除锁定，返回`acquire_color`。
+
+SEARCH确认对准后会把`aligned=true`锁存默认0.6秒，避免20 FPS推理产生的短事件被200 ms监督轮询错过。锁存只用于可靠传递“曾经进入中心线、应立即停车”的事件，不把缺失帧当成新的几何测量；StereoNet仍需在停车后重新确认目标和距离。
+
+因此危险物资不会因为YOLO暂时报成普通物资而进入对准；伤员即使类别分数偏低，也可能通过“低分YOLO框+橙色确认”被锁定。但如果模型完全没有输出任何伤员框，颜色阈值无法凭空提供后续YOLO跟踪框，仍需补充训练集或保留颜色跟踪模式。
+
+### 新版文件部署（Windows PowerShell）
+
+下面命令从仓库根目录执行。新版需要同时部署5个文件，不能只上传主Python文件：
+
+```powershell
+scp `
+  .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
+  .\rdk_vision\materials_alignment\search_nv12.py `
+  .\rdk_vision\materials_alignment\stereo_frame_gate.py `
+  .\rdk_vision\materials_alignment\depth_snapshot_client.py `
+  .\rdk_vision\materials_alignment\start_ordinary_core_triggered_depth.sh `
+  sunrise@172.20.10.6:/home/sunrise/gs132_web/
+```
+
+首次部署搜索中心配置时，把仓库内恢复的配置改名上传：
+
+```powershell
+scp `
+  .\rdk_vision\materials_alignment\config\vehicle_center_search_config_1280x1088.json `
+  sunrise@172.20.10.6:/home/sunrise/gs132_web/vehicle_center_search_config.json
+```
+
+不要用示例文件覆盖RDK上已经实车标定的`vehicle_center_range_config.json`。模型也不纳入Git，RDK必须保留：
+
+```text
+/home/sunrise/gs132_web/models/competition_four_classes_yolov5s_v1_640x640_nv12.bin
+```
+
+### MobaXterm启动
+
+在第一个MobaXterm会话中执行：
+
+```bash
+cd /home/sunrise/gs132_web
+sed -i 's/\r$//' start_ordinary_core_triggered_depth.sh
+chmod +x start_ordinary_core_triggered_depth.sh
+
+python3 -m py_compile \
+  ordinary_core_nearest_align_web.py search_nv12.py \
+  stereo_frame_gate.py depth_snapshot_client.py
+bash -n start_ordinary_core_triggered_depth.sh
+
+sudo ./start_ordinary_core_triggered_depth.sh
+```
+
+启动成功应依次看到`SEARCH application HTTP endpoint is ready`、
+`DEPTH confirmation application HTTP endpoint is ready`和`PHASE: SEARCH`。
+浏览器打开`http://172.20.10.6:8086`。
+
+### MobaXterm运行时调试
+
+保持第一个会话运行，在第二个MobaXterm会话中执行以下命令。查看当前阶段和最近深度结果：
+
+```bash
+cat /tmp/ordinary_core_triggered_depth.phase
+cat /tmp/ordinary_core_triggered_depth.result.json
+```
+
+持续观察SEARCH锁定、中心偏差、有效半宽和触发状态：
+
+```bash
+watch -n 0.5 'curl -s http://127.0.0.1:8086/alignment.json'
+```
+
+其中`abs(error_px) <= tolerance_px`或`corridor_distance_px >= 0`表示当前目标中心位于有效范围内；还需满足连续确认帧数才会得到`aligned=true`。
+
+检查常驻进程、监听端口和相机输入频率：
+
+```bash
+pgrep -af 'mipi_cam|stereonet|ordinary_core_nearest|stereo_frame_gate'
+sudo ss -ltnp | grep -E ':8086|:8087'
+source /opt/tros/humble/setup.bash
+ros2 topic hz /image_combine_raw
+```
+
+检查无风扇RDK温度：
+
+```bash
+watch -n 2 'cat /sys/class/hwmon/hwmon0/temp1_input /sys/class/hwmon/hwmon0/temp2_input /sys/class/hwmon/hwmon0/temp3_input 2>/dev/null'
+```
+
+数值单位为毫摄氏度，例如`65000`表示约65°C。脚本默认达到`82000`时统一停止。
+
+最新一次深度快照写入：
+
+```text
+/tmp/ordinary_core_triggered_depth.result.json
+```
+
+正常结果包含`status=confirmed`、`range_m`、`spread_m`和`samples`，并会显示在8086页面的距离表中；无法在限定时间取得稳定深度时为`timeout`。当前阶段文件为：
+
+```text
+/tmp/ordinary_core_triggered_depth.phase
+```
+
+可以用环境变量调整短突发，但不建议在无风扇RDK上盲目增加帧数或频率：
+
+```bash
+sudo env STEREO_GATE_FRAMES=6 STEREO_GATE_FPS=5 \
+  DEPTH_REQUIRED_SAMPLES=3 TEMP_STOP_MILLIC=82000 \
+  ./start_ordinary_core_triggered_depth.sh
+```
+
+颜色获取和锁定参数可单独调整：
+
+```bash
+sudo env SEARCH_ACQUIRE_SCORE=0.12 SEARCH_LOCK_IOU=0.15 \
+  SEARCH_LOCK_LOST_FRAMES=3 SEARCH_ALIGN_GAP_FRAMES=1 \
+  SEARCH_ALIGN_LATCH_SEC=0.6 ./start_ordinary_core_triggered_depth.sh
+```
+
+广角原图顶部的标定中心范围过窄时，可只为远端增加一个逐渐衰减的最小半宽：
+
+```bash
+sudo env SEARCH_FAR_END_Y_RATIO=0.30 SEARCH_FAR_MIN_HALF_WIDTH_PX=12 \
+  ./start_ordinary_core_triggered_depth.sh
+```
+
+默认只补偿处理画面顶部30%的区域：最顶部半宽至少12像素，向下逐渐衰减为0，
+中近距离仍使用原标定边界。该参数只影响SEARCH中心线判定，不改变StereoNet深度坐标。
+启动脚本会等待SEARCH和内部DEPTH网页状态端点真正就绪后才进入监督循环；若任一常驻
+进程退出，会打印具体PID名称后统一安全停止，避免在BPU模型仍加载时误判节点已启动。
+
+调试远端宽度时在启动终端按`Ctrl+C`，等待`PHASE: STOPPED`后再用新参数启动；不要连续快速杀死和重启`mipi_cam`。建议按`0、8、12、16`逐级测试：
+
+```bash
+sudo env SEARCH_FAR_END_Y_RATIO=0.30 SEARCH_FAR_MIN_HALF_WIDTH_PX=8 \
+  ./start_ordinary_core_triggered_depth.sh
+```
+
+`0`关闭额外补偿；数值单位是640像素宽SEARCH处理画面中的半宽。网页绘制的边界仍是原始标定线，补偿后的实际判定宽度以`alignment.json`中的`tolerance_px`和`corridor_distance_px`为准。
+
+这是“StereoNet模型常驻、图像按需触发”，不是反复启动StereoNet进程。SEARCH网页和DEPTH确认节点也不在每次触发时重建。这样既避免快速释放/重新占用MIPI，也消除8086网页断流；深度突发期间页面会明确显示“推理暂停”，但原始相机预览继续刷新。首次上板仍须验证当前安装包是否接受外部`/stereo_trigger_input`以及校正图话题名称；若不兼容，脚本会超时写结果并保持同一个MIPI进程，不会用快速重启掩盖故障。
 
 ## 停止与故障处理
 
 - 正常停止：在启动终端按 `Ctrl+C`。
+- 必须等待终端输出`PHASE: STOPPED`，再用`pgrep`确认没有残留进程；不要把SSH断开当作正常停止。
+- 触发式深度脚本只有在整体退出时才停止MIPI；不要在另一个终端单独杀死相机后继续等待它自动恢复，因为脚本刻意禁止快速重启。
+- 若出现`Resident process stopped unexpectedly`，保留该行及其前后至少30行日志；它会指出最先退出的是相机、StereoNet、SEARCH还是DEPTH节点。
 - 若提示相机或 StereoNet 已运行，先停止此前启动的视觉程序，不要并行抢占 MIPI 主机。
 - 中心范围标定工具可以复用由本对齐程序启动的StereoNet；但不能复用仅启动了原始`mipi_cam`的旧采集进程。
 - 网页无画面时，先确认启动终端仍持续收到相机帧，再检查 `8086` 端口和电脑到 RDK 的网络。

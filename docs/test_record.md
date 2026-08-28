@@ -1371,3 +1371,54 @@
 - RDK实测纯搜索模式总处理`114.2 ms`、8.6 FPS，但BPU前向仅`20.4 ms`；模型本身不是瓶颈，主要开销来自先转换`1280×2176`双目合帧、再丢弃右目，以及在全分辨率执行颜色判断和绘图。
 - 搜索阶段改为直接订阅MIPI发布的`/image_left_raw`，不再处理右目；原始左目视场仍为`1280×1088`。随后等比例缩放为`640×544`执行YOLO、颜色判断和网页绘制，归一化中心范围保持不变，搜索`fx`同步缩放为`234.5592382`。StereoNet深度阶段不变。
 - 本次优化目标为消除CPU重复处理，不能仅凭BPU耗时保证最终20 FPS；Python语法、Shell语法和静态差异检查通过后，仍需在RDK复测`decode_ms/preprocess_ms/inference_ms/postprocess_ms`、实际FPS、标定线位置和温度。
+
+## 2026-08-27 SEARCH最小视觉链路与NV12直通优化
+
+- 用户实测上一版SEARCH只有约8 FPS，决定把SEARCH严格缩减为“相机 + YOLO + 中轴线判断”。SEARCH不启动StereoNet、不测距、不执行HSV颜色复核、不维护距离历史，也不再用框大小寻找最近目标。
+- 搜索输入直接在NV12的Y/UV平面完成180°旋转、`1280×1088→640×544`缩放及`640×640`模型补边，删除全分辨率NV12转BGR后再转回NV12的往返链路。网页预览默认只抽样5 FPS、JPEG质量70；非预览推理帧不生成BGR图像。
+- `safe_zone`类别不进入锁定。物资候选优先选择横向最接近人工标定中轴线的框，并用IoU保持同一目标锁定；连续2帧满足中心范围与原始角度阈值才报告对准。模型没有独立浅蓝危险类别，因此SEARCH阶段可能暂把危险方块作为候选，必须在后续确认阶段排除。
+- 新增6项NV12几何测试，覆盖带stride拆平面、UV通道顺序、180°旋转、补边尺寸、BGR转换及无BGR推理路径；6项全部通过。三份Python文件`py_compile`和`git diff --check`通过。Windows本地CPU预处理基准仅用于相对比较，不能替代RDK X5上的BPU/ROS实测。
+- 尚待RDK复验：首帧日志必须显示`encoding=nv12`，`alignment.json`中的`fast_nv12=true`；记录稳定SEARCH FPS及`preprocess_ms/inference_ms/postprocess_ms`，检查旋转方向、中心线位置、目标锁定稳定性和温度。异常时在监督脚本终端按`Ctrl+C`，确认`mipi_cam`、StereoNet及网页进程退出；本程序不发送任何电机指令。
+- RDK首轮复测达到约`14.6 FPS / 68.5 ms`，其中BPU仅`20.2 ms`、JPEG约`13.7 ms`且输入持续丢帧，确认后续瓶颈主要位于ARM侧预处理和YOLO解码/NMS。SEARCH对准判据进一步严格收缩为检测框中心连续2帧进入标定范围，不再叠加`±2°`门槛；深度模式仍保留角度判断。YOLO解码改为先用objectness筛掉绝大多数锚点，再只对候选计算类别sigmoid/argmax，避免每帧在ARM上激活全部25200个锚点的所有类别。RDK改后FPS及分阶段耗时仍待复测。
+- DEPTH纠错逻辑补充：SEARCH为了帧率不做HSV，可能把浅蓝危险方块暂作候选；DEPTH启动后只接受检测框中心仍处于标定中轴区域的有效物资。若中轴区域内方块被HSV确认为浅蓝且不是`safe_zone`类别，状态立即变为`hazard_rejected`，监督脚本关闭StereoNet并返回SEARCH；画面边缘的其他有效物资不能再冒充当前目标阻止退出。DEPTH无目标预热由8秒缩为3秒，人工仍可随时创建`/tmp/ordinary_core_two_stage.force_search`强制返回。该切换尚待RDK实机复验。
+
+## 2026-08-27 纯视觉触发式StereoNet与MIPI常驻防崩溃
+
+- 新增`start_ordinary_core_triggered_depth.sh`纯视觉监督程序：`mipi_cam`全程只有一次启动和一个所有者；StereoNet以外部话题模式常驻，SEARCH阶段门控话题没有输入，对准后只转发默认6帧/5 FPS。阶段切换只重启YOLO网页节点，不再反复释放和重新探测MIPI。
+- 新增`stereo_frame_gate.py`，输入队列使用sensor-data QoS，输出采用RELIABLE/KEEP_LAST(1)，兼容StereoNet可靠订阅且不积压旧帧。新增`depth_snapshot_client.py`，只按`completed_frames`收集不同推理帧，默认要求3个距离样本，极差不得超过`max(0.10 m, 中值×8%)`，结果原子写入`/tmp/ordinary_core_triggered_depth.result.json`。
+- 该版本不等待下位机停车确认、不打开UART、不发送任何运动命令；对准后仅等待默认0.5 s再进行视觉快照。恢复SEARCH后需要目标连续3次离开中心范围才重新布防，避免同一物资重复触发。
+- 本机`depth_snapshot_client`稳定值、异常值和原子结果文件3项单元测试通过；5份Python文件`py_compile`通过；新Shell脚本`bash -n`和`git diff --check`通过。旧`test_search_nv12.py`本轮在Codex捆绑Python中因缺少OpenCV无法重跑，此前6项已通过。
+- 尚未验证：RDK已安装的StereoNet启动包装是否完整透传外部图像/左右camera-info参数、`/StereoNetNode/rectified_image`是否在门控输入下发布、EEPROM校正参数是否生效、3帧距离稳定性、SEARCH实测FPS、无风扇温升以及多轮触发后MIPI是否持续存活。实机异常时在唯一启动终端按`Ctrl+C`，等待阶段变为`STOPPED`；不要在循环中手工反复启动`mipi_cam`。
+
+## 2026-08-27 触发深度期间8086连续预览
+
+- 用户实测常驻MIPI版SEARCH可达20 FPS且能正常进入/退出DEPTH，但每次进入中心线时8086页面仍会卡顿。确认原因是监督脚本停止SEARCH网页节点、在同一端口启动DEPTH节点，结束后再次反向重建；该停顿与MIPI崩溃无关。
+- 当前改为SEARCH网页/订阅/模型始终常驻8086，DEPTH确认节点始终常驻内部8087。触发时创建`/tmp/ordinary_core_triggered_depth.pause_search`，SEARCH跳过模型输入构造、BPU前向和YOLO后处理，但继续从最新NV12帧生成原始预览；深度结束删除标志后恢复原模型，不重新加载、不重绑端口。
+- 深度快照客户端新增`--after-frame`基线，只接受本次门控之后的`completed_frames`，避免常驻DEPTH节点的上一轮距离或危险状态被当成本轮结果。8086新增`/depth-result.json`并把最新稳定距离显示在原距离表中；内部DEPTH节点使用`WEB_FPS=-1`，不做无用JPEG编码。
+- 本机6份Python文件`py_compile`、新Shell脚本`bash -n`、快照稳定性3项单元测试和`git diff --check`通过。NV12新增“只生成暂停预览、不生成模型输入”测试；当前Codex Python缺少OpenCV，无法在本机执行该项，须在RDK运行。尚待实测触发期间MJPEG连续性、SEARCH恢复到20 FPS的时间、深度突发时温度及多轮结果是否均为新帧。
+
+## 2026-08-27 SEARCH颜色获取后关闭HSV并高速对准
+
+- 用户实测纯YOLO SEARCH约20 FPS，但伤员漏检、浅蓝危险物资会被模型报为普通物资。按用户提出的分段方案，SEARCH新增`acquire_color→track_align`子状态：未锁定时只在YOLO小框内部执行既有HSV阈值；浅蓝只显示红框且禁止锁定，绿色/黑色/橙色才是可锁定语义。
+- 橙色伤员获取阶段允许默认`SEARCH_ACQUIRE_SCORE=0.12`的低分YOLO候选，但仍必须由橙色HSV确认；其他颜色继续要求正式`SCORE=0.25`。锁定后停止HSV，忽略类别抖动，只以默认`IoU>=0.15`更新同一目标框并进行中心线判断；连续3帧无匹配才解除锁定并重新打开颜色确认。
+- 获取阶段为保证颜色判断会生成每帧640×544 BGR小图，因此获取FPS可能低于20；成功锁定后只在网页抽样帧生成BGR，应恢复此前约20 FPS的对准链路。若伤员完全没有任何YOLO框，本方案不能在关闭颜色后继续追踪，必须补数据训练或另行保留低频颜色跟踪。
+- 本机主程序及辅助程序`py_compile`、触发脚本`bash -n`、`git diff --check`通过。RDK OpenCV实测仍需验证四种颜色阈值、伤员低分框是否存在、危险绝不进入`track_align`、锁定后FPS、IoU丢锁阈值及不同光照下误锁情况。
+
+## 2026-08-27 视觉—电控联调策略文档
+
+- 新增`docs/vision_electrical_integration_strategy.md`，冻结下一步策略为：安全静止获取、YOLO+HSV确认目标、YOLO-only旋转对准、`aligned=true`立即停车、停车确认后短暂StereoNet、关闭深度后按编码器距离分段逼近、中心偏离时取消距离并停车纠偏。
+- 文档明确记录当前V1协议不能在`DISTANCE_MOVE_CMD`期间混入非零`VELOCITY_CMD`，因此首版不得直接在单次长距离动作上叠加视觉角速度；必须分段执行或先正式扩展协议/STM32执行器。
+- 本次只增加设计与联调步骤，没有实现视觉控制客户端、没有修改STM32或底盘参数、没有发送实车运动命令。文档`git diff --check`通过，运动行为仍全部待按架空符号、落地对准、静止深度、单短段和分段纠偏顺序验证。
+
+## 2026-08-27 SEARCH中心线瞬间单帧掉框容错
+
+- 用户实测目标刚进入中心线时YOLO框偶发消失1帧，原逻辑立即清零连续对准计数，导致没有触发StereoNet。SEARCH现允许锁定目标在两次有效中心线确认之间丢失默认1帧；缺失帧不计为对准，只保留前一次有效确认。第2帧继续丢失则清零，第3帧按既有逻辑解除目标锁定。
+- `aligned=true`新增默认0.6秒事件锁存，覆盖监督脚本200 ms轮询周期，避免20 FPS下短暂对准状态在两次轮询之间出现又消失。未把轮询提高到20 Hz，因为当前实现每次使用`curl+python3`子进程，高频轮询会与YOLO争用ARM CPU。
+- 新增参数`SEARCH_ALIGN_GAP_FRAMES=1`和`SEARCH_ALIGN_LATCH_SEC=0.6`，只影响SEARCH事件可靠性；DEPTH仍使用实际新帧和稳定距离确认。本机4份Python文件`py_compile`、触发脚本`bash -n`、容错字段静态断言和`git diff --check`通过；RDK仍需复现“有效中心帧—掉框—有效中心帧”并确认只触发一次深度突发。
+
+## 2026-08-27 远端中心范围补偿与触发深度启动就绪保护
+
+- SEARCH新增远端中心范围最小半宽补偿，默认只作用于处理画面顶部30%，最顶部半宽不小于12像素并向下线性衰减；中近距离继续使用原实车标定边界，DEPTH坐标和StereoNet判断不变。参数为`SEARCH_FAR_END_Y_RATIO`和`SEARCH_FAR_MIN_HALF_WIDTH_PX`，无需再次手工修改Python缩进。
+- 触发式深度监督脚本不再以固定2秒睡眠判定SEARCH/DEPTH节点已经完成启动，而是等待各自`alignment.json`端点可用，最长15秒；常驻相机、StereoNet、SEARCH或DEPTH进程异常退出时会明确报告PID名称后统一停止。
+- Python启动阶段若收到监督脚本的停止信号，检测到ROS context已经失效后安静退出，避免BPU加载完成后继续创建订阅并输出误导性的`context is invalid` traceback。
+- 修改前的Python主程序和Shell监督脚本已分别保存在`rdk_vision/materials_alignment/backups/`，不参与正式启动。本地主程序、4个辅助/备份Python文件的`py_compile`通过；正式及备份Shell的`bash -n`通过；深度快照3项单元测试和`git diff --check`通过。`test_search_nv12.py`因Codex捆绑Python缺少OpenCV未重跑。RDK端实际启动、远端宽度效果、重复深度触发和无风扇温升仍待上传实测。

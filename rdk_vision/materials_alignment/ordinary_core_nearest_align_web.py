@@ -33,6 +33,7 @@ except ImportError:
     from hobot_dnn_rdkx5 import pyeasy_dnn as dnn
 
 from camera_web import CameraSubscriber, FrameStore
+from search_nv12 import prepare_search_frame
 
 
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
@@ -69,13 +70,16 @@ PAGE = """<!doctype html>
   <table><thead><tr><th>顺序</th><th>前向深度 Z</th><th>相机直线距离 R</th><th>有效深度点</th></tr></thead><tbody id="targets"><tr><td colspan="4">等待数据</td></tr></tbody></table>
   <script>
   async function refresh(){try{
-    const [d,a]=await Promise.all([
+    const [d,a,s]=await Promise.all([
       fetch('/targets.json',{cache:'no-store'}).then(r=>r.json()),
-      fetch('/alignment.json',{cache:'no-store'}).then(r=>r.json())
+      fetch('/alignment.json',{cache:'no-store'}).then(r=>r.json()),
+      fetch('/depth-result.json',{cache:'no-store'}).then(r=>r.json())
     ]);
-    document.getElementById('targets').innerHTML=d.length?d.map(x=>`<tr><td>#${x.rank}</td><td>${x.z==null?'--':x.z.toFixed(2)+' m'}</td><td>${x.range==null?'--':x.range.toFixed(2)+' m'}</td><td>${x.samples||0}</td></tr>`).join(''):'<tr><td colspan="4">当前没有有效目标距离</td></tr>';
+    const rows=d.length?d:(s.status==='confirmed'?[{rank:'快照',z:s.z_m,range:s.range_m,samples:s.samples}]:[]);
+    document.getElementById('targets').innerHTML=rows.length?rows.map(x=>`<tr><td>#${x.rank}</td><td>${x.z==null?'--':Number(x.z).toFixed(2)+' m'}</td><td>${x.range==null?'--':Number(x.range).toFixed(2)+' m'}</td><td>${x.samples||0}</td></tr>`).join(''):'<tr><td colspan="4">当前没有有效目标距离</td></tr>';
     const e=document.getElementById('alignment');e.className=a.state||'';e.textContent=a.message||'等待目标和深度数据';
-    document.getElementById('performance').textContent=`模式 ${a.operation_mode||'--'}，推理 ${(a.fps||0).toFixed(1)} FPS / ${(a.processing_ms||0).toFixed(1)} ms，BPU ${(a.inference_ms||0).toFixed(1)} ms，JPEG ${(a.jpeg_ms||0).toFixed(1)} ms，输入丢弃 ${a.input_dropped||0} 帧`;
+    const inference=a.inference_paused?'暂停':`${(a.fps||0).toFixed(1)} FPS / ${(a.processing_ms||0).toFixed(1)} ms`;
+    document.getElementById('performance').textContent=`模式 ${a.operation_mode||'--'}，阶段 ${a.search_stage||'--'}，推理 ${inference}，预处理 ${(a.preprocess_ms||0).toFixed(1)} ms，BPU ${(a.inference_ms||0).toFixed(1)} ms，后处理 ${(a.postprocess_ms||0).toFixed(1)} ms，JPEG ${(a.jpeg_ms||0).toFixed(1)} ms，输入丢弃 ${a.input_dropped||0} 帧`;
   }catch(e){}}
   const video=document.getElementById('video');
   let reconnectTimer=null;
@@ -117,7 +121,7 @@ class DistanceFrameStore(FrameStore):
             return dict(self.alignment)
 
 
-def make_clean_handler(frames, page):
+def make_clean_handler(frames, page, depth_result_file=""):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path in ("/", "/index.html"):
@@ -147,6 +151,25 @@ def make_clean_handler(frames, page):
                 ).encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(content)
+                return
+            if self.path == "/depth-result.json":
+                result = {}
+                if depth_result_file:
+                    try:
+                        result = json.loads(
+                            Path(depth_result_file).read_text(encoding="utf-8")
+                        )
+                    except (OSError, ValueError, TypeError):
+                        result = {}
+                content = json.dumps(result, separators=(",", ":")).encode(
+                    "utf-8"
+                )
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(content)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
@@ -507,15 +530,32 @@ def decode_yolov5(outputs, input_width, input_height, score_threshold):
             3,
             5 + NUM_CLASSES,
         )
-        activated = sigmoid(prediction)
-        class_ids = np.argmax(activated[..., 5:], axis=-1)
-        class_probability = np.max(activated[..., 5:], axis=-1)
-        confidence = activated[..., 4] * class_probability
-        ys, xs, anchor_ids = np.nonzero(confidence >= score_threshold)
+        # A final score cannot exceed objectness. Filter on objectness first so
+        # sparse SEARCH frames do not evaluate sigmoid/argmax over every class
+        # of all 25,200 anchor positions on the ARM CPU.
+        objectness = sigmoid(prediction[..., 4])
+        ys, xs, anchor_ids = np.nonzero(objectness >= score_threshold)
         if xs.size == 0:
             continue
 
-        selected = activated[ys, xs, anchor_ids]
+        selected = sigmoid(prediction[ys, xs, anchor_ids])
+        selected_class_probabilities = selected[:, 5:]
+        selected_class_ids = np.argmax(selected_class_probabilities, axis=1)
+        selected_class_probability = np.max(
+            selected_class_probabilities, axis=1
+        )
+        selected_confidence = (
+            objectness[ys, xs, anchor_ids] * selected_class_probability
+        )
+        accepted = selected_confidence >= score_threshold
+        if not np.any(accepted):
+            continue
+        ys = ys[accepted]
+        xs = xs[accepted]
+        anchor_ids = anchor_ids[accepted]
+        selected = selected[accepted]
+        selected_class_ids = selected_class_ids[accepted]
+        selected_confidence = selected_confidence[accepted]
         stride_x = input_width / float(grid_width)
         stride_y = input_height / float(grid_height)
         centers_x = (selected[:, 0] * 2.0 - 0.5 + xs) * stride_x
@@ -531,8 +571,8 @@ def decode_yolov5(outputs, input_width, input_height, score_threshold):
             )
         ).astype(np.float32, copy=False)
         all_boxes.append(boxes)
-        all_scores.append(confidence[ys, xs, anchor_ids].astype(np.float32))
-        all_class_ids.append(class_ids[ys, xs, anchor_ids].astype(np.int64))
+        all_scores.append(selected_confidence.astype(np.float32, copy=False))
+        all_class_ids.append(selected_class_ids.astype(np.int64, copy=False))
 
     if not all_boxes:
         return (
@@ -577,7 +617,9 @@ def image_to_depth_m(msg):
 
 class Yolov5CameraNode(Node):
     def __init__(self, args, frames):
-        super().__init__("ordinary_core_nearest_align_web")
+        # SEARCH and the gated DEPTH helper are intentionally resident at the
+        # same time, so they must not share a ROS node name.
+        super().__init__(f"ordinary_core_nearest_align_web_{args.operation_mode}")
         self.args = args
         self.frames = frames
         self.center_config_path, self.center_config = load_center_config(
@@ -609,6 +651,15 @@ class Yolov5CameraNode(Node):
         self.last_alignment_log = 0.0
         self.angle_history = deque(maxlen=args.angle_window)
         self.angle_target_name = None
+        self.search_lock_box = None
+        self.search_lock_id = 0
+        self.search_lock_name = ""
+        self.search_lock_color = (0, 255, 255)
+        self.search_lock_misses = 0
+        self.search_color_overlays = []
+        self.search_alignment_latch_until = 0.0
+        self.last_search_render_time = 0.0
+        self.inference_pause_logged = False
 
         # ROS callbacks must stay short. The image callback only replaces this
         # one-frame slot, so stale frames are discarded instead of building a
@@ -731,7 +782,7 @@ class Yolov5CameraNode(Node):
             self.process_image(msg)
 
     def queue_jpeg(self, frame):
-        if frame is None or frame.size == 0:
+        if self.args.web_fps < 0.0 or frame is None or frame.size == 0:
             return
         with self.jpeg_condition:
             if self.pending_jpeg_frame is not None:
@@ -855,23 +906,236 @@ class Yolov5CameraNode(Node):
             dtype=np.int32,
         )
 
-    def draw_vehicle_center(self, frame):
+    def draw_vehicle_center(self, frame, lightweight=False):
         height, width = frame.shape[:2]
         polygon = self.corridor_polygon(width, height)
-        overlay = frame.copy()
-        cv2.fillPoly(overlay, [polygon], (0, 150, 0))
-        cv2.addWeighted(overlay, 0.16, frame, 0.84, 0.0, frame)
+        if not lightweight:
+            overlay = frame.copy()
+            cv2.fillPoly(overlay, [polygon], (0, 150, 0))
+            cv2.addWeighted(overlay, 0.16, frame, 0.84, 0.0, frame)
 
         left = polygon[:2].reshape((-1, 1, 2))
         right = polygon[2:][::-1].reshape((-1, 1, 2))
         cv2.polylines(frame, [left], False, (255, 220, 0), 3, cv2.LINE_AA)
         cv2.polylines(frame, [right], False, (0, 165, 255), 3, cv2.LINE_AA)
 
+    @staticmethod
+    def box_iou(first, second):
+        if first is None or second is None:
+            return 0.0
+        x1 = max(first[0], second[0])
+        y1 = max(first[1], second[1])
+        x2 = min(first[2], second[2])
+        y2 = min(first[3], second[3])
+        intersection = max(0, x2 - x1) * max(0, y2 - y1)
+        first_area = max(1, first[2] - first[0]) * max(1, first[3] - first[1])
+        second_area = max(1, second[2] - second[0]) * max(1, second[3] - second[1])
+        return intersection / float(first_area + second_area - intersection)
+
+    def axis_error_for_box(self, box, width, height):
+        x1, y1, x2, y2 = box
+        center_x = (x1 + x2) / 2.0
+        center_y_normalized = ((y1 + y2) / 2.0) / float(height)
+        left_x = self.line_x_at_y(
+            self.center_config["left"], center_y_normalized
+        )
+        right_x = self.line_x_at_y(
+            self.center_config["right"], center_y_normalized
+        )
+        axis_x = (left_x + right_x) * width / 2.0
+        return abs(center_x - axis_x)
+
+    def box_center_inside_corridor(self, box, width, height):
+        x1, y1, x2, y2 = box
+        center_x = (x1 + x2) / 2.0
+        center_y_normalized = ((y1 + y2) / 2.0) / float(height)
+        left_x = self.line_x_at_y(
+            self.center_config["left"], center_y_normalized
+        ) * width
+        right_x = self.line_x_at_y(
+            self.center_config["right"], center_y_normalized
+        ) * width
+        left_x, right_x = sorted((left_x, right_x))
+        return left_x <= center_x <= right_x
+
+    def choose_search_target(
+        self,
+        frame_shape,
+        boxes,
+        scores,
+        class_ids,
+        selected,
+        resize_ratio,
+        pad_x,
+        pad_y,
+        frame,
+    ):
+        """Acquire with HSV once, then track the locked target using YOLO only."""
+        height, width = frame_shape
+        candidates = []
+        self.search_color_overlays = []
+        for index in selected:
+            class_id = int(class_ids[index])
+            box = boxes[index]
+            mapped = (
+                int(np.clip((box[0] - pad_x) / resize_ratio, 0, width - 1)),
+                int(np.clip((box[1] - pad_y) / resize_ratio, 0, height - 1)),
+                int(np.clip((box[2] - pad_x) / resize_ratio, 0, width - 1)),
+                int(np.clip((box[3] - pad_y) / resize_ratio, 0, height - 1)),
+            )
+            if mapped[2] <= mapped[0] or mapped[3] <= mapped[1]:
+                continue
+            overlap = self.box_iou(mapped, self.search_lock_box)
+            candidates.append(
+                {
+                    "box": mapped,
+                    "score": float(scores[index]),
+                    "class_id": class_id,
+                    "overlap": overlap,
+                    "axis_error": self.axis_error_for_box(mapped, width, height),
+                }
+            )
+
+        if self.search_lock_box is not None:
+            # TRACK_ALIGN: ignore the detector's semantic class. The same
+            # physical box is followed only by overlap, with no HSV work.
+            tracked = [
+                item
+                for item in candidates
+                if item["score"] >= self.args.score
+            ]
+            tracked.sort(key=lambda item: (item["overlap"], item["score"]), reverse=True)
+            if tracked and tracked[0]["overlap"] >= self.args.search_lock_iou:
+                candidate = tracked[0]
+                self.search_lock_misses = 0
+                self.search_lock_box = candidate["box"]
+                return {
+                    "box": candidate["box"],
+                    "name": self.search_lock_name,
+                    "display_color": self.search_lock_color,
+                    "lock_id": self.search_lock_id,
+                    "score": candidate["score"],
+                    "z": None,
+                    "range": None,
+                    "samples": 0,
+                }
+            self.search_lock_misses += 1
+            if self.search_lock_misses < self.args.search_lock_lost_frames:
+                return None
+            self.get_logger().info(
+                "SEARCH target lock lost; returning to YOLO+HSV acquisition"
+            )
+            self.search_lock_box = None
+            self.search_lock_name = ""
+            self.search_lock_misses = 0
+            self.search_alignment_latch_until = 0.0
+            return None
+
+        # ACQUIRE: color-check only the small interiors of YOLO boxes. A
+        # light-blue box is displayed as a hazard but can never become a lock.
+        if frame is None:
+            return None
+        verified = []
+        for candidate in candidates:
+            if candidate["class_id"] == 3:
+                continue
+            x1, y1, x2, y2 = candidate["box"]
+            detected_color, _ratios = classify_box_color(
+                frame, x1, y1, x2, y2
+            )
+            material_id = COLOR_TO_MATERIAL_ID.get(detected_color)
+            if material_id is None:
+                continue
+            if detected_color == "lightblue":
+                self.search_color_overlays.append(
+                    {"box": candidate["box"], "color": (0, 0, 255)}
+                )
+                continue
+            minimum_score = (
+                self.args.search_acquire_score
+                if detected_color == "orange"
+                else self.args.score
+            )
+            if candidate["score"] < minimum_score:
+                continue
+            candidate["name"] = MATERIAL_NAMES[material_id]
+            candidate["display_color"] = MATERIAL_COLORS[material_id]
+            self.search_color_overlays.append(
+                {
+                    "box": candidate["box"],
+                    "color": candidate["display_color"],
+                }
+            )
+            verified.append(candidate)
+
+        verified.sort(key=lambda item: (item["axis_error"], -item["score"]))
+        if verified:
+            candidate = verified[0]
+            self.search_lock_id += 1
+            self.search_lock_box = candidate["box"]
+            self.search_lock_name = candidate["name"]
+            self.search_lock_color = candidate["display_color"]
+            self.search_lock_misses = 0
+            self.search_alignment_latch_until = 0.0
+            self.get_logger().info(
+                f"SEARCH target acquired by YOLO+HSV: {candidate['name']}; "
+                "switching to YOLO-only center alignment"
+            )
+            return {
+                "box": candidate["box"],
+                "name": candidate["name"],
+                "display_color": candidate["display_color"],
+                "lock_id": self.search_lock_id,
+                "score": candidate["score"],
+                "z": None,
+                "range": None,
+                "samples": 0,
+            }
+
+        return None
+
     def update_nearest_alignment(self, nearest, frame_shape, now):
         height, width = frame_shape
         if nearest is None:
+            if (
+                self.args.operation_mode == "search"
+                and self.search_lock_box is not None
+                and now < self.search_alignment_latch_until
+            ):
+                result = self.frames.alignment_snapshot()
+                result.update(
+                    {
+                        "state": "aligned",
+                        "message": "搜索对准事件已锁存，等待监督程序触发深度",
+                        "aligned": True,
+                        "operation_mode": "search",
+                        "alignment_latched": True,
+                    }
+                )
+                self.frames.update_alignment(result)
+                return result
+            if (
+                self.args.operation_mode == "search"
+                and self.search_lock_box is not None
+                and 0 < self.search_lock_misses
+                <= self.args.search_align_gap_frames
+            ):
+                # One missing YOLO frame must not erase a valid first center
+                # hit. The missing frame itself is never counted as aligned;
+                # the next real detection must still confirm the corridor.
+                result = {
+                    "state": "tracking_gap",
+                    "message": "锁定目标短暂丢框，保留一次中心线确认计数",
+                    "aligned": False,
+                    "operation_mode": "search",
+                    "alignment_latched": False,
+                }
+                self.frames.update_alignment(result)
+                return result
             self.aligned_frames = 0
             self.alignment_active = False
+            if self.args.operation_mode == "search":
+                self.search_alignment_latch_until = 0.0
             self.angle_history.clear()
             self.angle_target_name = None
             waiting_message = (
@@ -902,9 +1166,10 @@ class Yolov5CameraNode(Node):
         axis_x = axis_x_normalized * width
         error_px = center_x - axis_x
         raw_angle_deg = math.degrees(math.atan2(error_px, self.args.fx))
-        if self.angle_target_name != nearest["name"]:
+        target_identity = nearest.get("lock_id", nearest["name"])
+        if self.angle_target_name != target_identity:
             self.angle_history.clear()
-            self.angle_target_name = nearest["name"]
+            self.angle_target_name = target_identity
         self.angle_history.append(raw_angle_deg)
         angle_deg = float(np.median(np.asarray(self.angle_history)))
         target_z = nearest.get("z")
@@ -915,41 +1180,82 @@ class Yolov5CameraNode(Node):
             else None
         )
         half_band_px = abs(right_x - left_x) * width / 2.0
-        polygon = self.corridor_polygon(width, height).astype(np.float32)
-        signed_distance = cv2.pointPolygonTest(
-            polygon, (float(center_x), float(center_y)), True
-        )
-        box_polygon = np.asarray(
-            [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
-            dtype=np.float32,
-        )
-        intersection_area, _ = cv2.intersectConvexConvex(
-            polygon, box_polygon
-        )
-        box_area = max(1.0, float(x2 - x1) * float(y2 - y1))
-        box_inside_ratio = min(
-            1.0, max(0.0, float(intersection_area) / box_area)
-        )
-        inside = (
-            signed_distance >= 0.0
-            and abs(raw_angle_deg) <= self.args.align_angle_deg
-        )
+        if self.args.operation_mode == "search":
+            left_px, right_px = sorted((left_x * width, right_x * width))
+            corridor_axis_x = (left_px + right_px) / 2.0
+            base_half_width_px = abs(right_px - left_px) / 2.0
+
+            # The calibrated corridor converges sharply near the distorted top
+            # of the raw wide-angle image. Give only that far region a small
+            # minimum width, fading the compensation toward the image middle.
+            far_weight = float(
+                np.clip(
+                    1.0
+                    - center_y_normalized / self.args.search_far_end_y_ratio,
+                    0.0,
+                    1.0,
+                )
+            )
+            minimum_half_width_px = (
+                self.args.search_far_min_half_width_px * far_weight
+            )
+            effective_half_width_px = max(
+                base_half_width_px,
+                minimum_half_width_px,
+            )
+            center_error_px = center_x - corridor_axis_x
+            signed_distance = effective_half_width_px - abs(center_error_px)
+            half_band_px = effective_half_width_px
+            box_inside_ratio = 0.0
+        else:
+            polygon = self.corridor_polygon(width, height).astype(np.float32)
+            signed_distance = cv2.pointPolygonTest(
+                polygon, (float(center_x), float(center_y)), True
+            )
+            box_polygon = np.asarray(
+                [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
+                dtype=np.float32,
+            )
+            intersection_area, _ = cv2.intersectConvexConvex(
+                polygon, box_polygon
+            )
+            box_area = max(1.0, float(x2 - x1) * float(y2 - y1))
+            box_inside_ratio = min(
+                1.0, max(0.0, float(intersection_area) / box_area)
+            )
+        if self.args.operation_mode == "search":
+            # SEARCH is intentionally only YOLO + calibrated center corridor.
+            # The depth phase may apply stricter geometric confirmation later.
+            inside = signed_distance >= 0.0
+        else:
+            inside = (
+                signed_distance >= 0.0
+                and abs(raw_angle_deg) <= self.args.align_angle_deg
+            )
 
         if inside:
             self.aligned_frames += 1
-        else:
+        elif not (
+            self.args.operation_mode == "search"
+            and now < self.search_alignment_latch_until
+        ):
             self.aligned_frames = 0
             self.alignment_active = False
 
-        if self.aligned_frames >= self.args.align_confirm_frames:
+        if inside and self.aligned_frames >= self.args.align_confirm_frames:
             if not self.alignment_active:
                 self.get_logger().warn(
-                    f"ALIGNED nearest target: {nearest['name']}, "
+                    f"ALIGNED locked target: {nearest['name']}, "
                     f"mode={self.args.operation_mode}, error={error_px:+.1f}px"
                 )
                 print("\a", end="", flush=True)
             self.alignment_active = True
             self.last_alignment_log = now
+            if self.args.operation_mode == "search":
+                self.search_alignment_latch_until = max(
+                    self.search_alignment_latch_until,
+                    now + self.args.search_align_latch_sec,
+                )
 
         if self.alignment_active:
             state = "aligned"
@@ -967,13 +1273,13 @@ class Yolov5CameraNode(Node):
         elif error_px < 0:
             state = "left"
             message = (
-                f"最近目标在中轴线左侧：{nearest['name']}  "
+                f"锁定目标在中轴线左侧：{nearest['name']}  "
                 f"角度 {raw_angle_deg:+.1f}°  偏差 {error_px:+.1f} px"
             )
         else:
             state = "right"
             message = (
-                f"最近目标在中轴线右侧：{nearest['name']}  "
+                f"锁定目标在中轴线右侧：{nearest['name']}  "
                 f"角度 {raw_angle_deg:+.1f}°  偏差 {error_px:+.1f} px"
             )
 
@@ -981,10 +1287,15 @@ class Yolov5CameraNode(Node):
             "state": state,
             "message": message,
             "aligned": bool(self.alignment_active),
+            "alignment_latched": bool(
+                self.args.operation_mode == "search"
+                and now < self.search_alignment_latch_until
+            ),
             "operation_mode": self.args.operation_mode,
             "name": nearest["name"],
             "range": float(target_range) if target_range is not None else None,
             "z": float(target_z) if target_z is not None else None,
+            "depth_samples": int(nearest.get("samples", 0)),
             "center_x": float(center_x),
             "center_y": float(center_y),
             "axis_x": float(axis_x),
@@ -1075,43 +1386,133 @@ class Yolov5CameraNode(Node):
             return
         now = time.monotonic()
         self.reload_center_config_if_changed(now)
+        inference_paused = (
+            self.args.operation_mode == "search"
+            and bool(self.args.pause_inference_file)
+            and os.path.exists(self.args.pause_inference_file)
+        )
 
         try:
             started = time.monotonic()
-            combined = CameraSubscriber.to_bgr(msg)
-            frame = np.ascontiguousarray(self.select_eye(combined))
-            if (
-                self.args.processing_width > 0
-                and frame.shape[1] != self.args.processing_width
-            ):
-                processing_height = int(
-                    round(
-                        frame.shape[0]
-                        * self.args.processing_width
-                        / float(frame.shape[1])
+            fast_nv12 = (
+                self.args.operation_mode == "search"
+                and msg.encoding.lower() == "nv12"
+                and (not self.args.combined or self.args.eye in ("left", "right"))
+            )
+            if fast_nv12:
+                decode_done = started
+                render_search_frame = (
+                    (
+                        self.args.operation_mode == "search"
+                        and self.search_lock_box is None
+                        and not inference_paused
+                    )
+                    or (
+                        self.args.web_fps >= 0.0
+                        and (
+                            self.args.web_fps == 0.0
+                            or now - self.last_search_render_time
+                            >= 1.0 / self.args.web_fps
+                        )
                     )
                 )
-                frame = cv2.resize(
+                (
                     frame,
-                    (self.args.processing_width, processing_height),
-                    interpolation=cv2.INTER_AREA,
+                    model_input,
+                    resize_ratio,
+                    (pad_x, pad_y),
+                    frame_shape,
+                ) = (
+                    prepare_search_frame(
+                        msg.data,
+                        msg.width,
+                        msg.height,
+                        msg.step,
+                        self.args.processing_width,
+                        self.model_height,
+                        self.model_width,
+                        self.args.rotate_180,
+                        make_bgr=render_search_frame,
+                        combined_eye=(self.args.eye if self.args.combined else None),
+                        make_model_input=not inference_paused,
+                    )
                 )
-            original_height, original_width = frame.shape[:2]
-            decode_done = time.monotonic()
-
-            resized, resize_ratio, (pad_x, pad_y) = letterbox(
-                frame,
-                (self.model_height, self.model_width),
-            )
-            model_input = bgr_to_nv12(resized)
-            preprocess_done = time.monotonic()
+                preprocess_done = time.monotonic()
+            else:
+                combined = CameraSubscriber.to_bgr(msg)
+                frame = np.ascontiguousarray(self.select_eye(combined))
+                if (
+                    self.args.processing_width > 0
+                    and frame.shape[1] != self.args.processing_width
+                ):
+                    processing_height = int(
+                        round(
+                            frame.shape[0]
+                            * self.args.processing_width
+                            / float(frame.shape[1])
+                        )
+                    )
+                    frame = cv2.resize(
+                        frame,
+                        (self.args.processing_width, processing_height),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                decode_done = time.monotonic()
+                resized, resize_ratio, (pad_x, pad_y) = letterbox(
+                    frame,
+                    (self.model_height, self.model_width),
+                )
+                model_input = bgr_to_nv12(resized)
+                preprocess_done = time.monotonic()
+                frame_shape = frame.shape[:2]
+                render_search_frame = True
+            original_height, original_width = frame_shape
+            if inference_paused:
+                if not self.inference_pause_logged:
+                    self.get_logger().info(
+                        "SEARCH BPU paused; raw web preview remains active"
+                    )
+                    self.inference_pause_logged = True
+                if frame is not None:
+                    self.draw_vehicle_center(frame, lightweight=True)
+                    self.last_search_render_time = now
+                    self.queue_jpeg(frame)
+                alignment = self.frames.alignment_snapshot()
+                alignment.update(
+                    {
+                        "state": "depth_sampling",
+                        "message": "短暂深度测量中，SEARCH推理暂停，预览保持运行",
+                        "operation_mode": "search_preview",
+                        "inference_paused": True,
+                        "jpeg_ms": float(self.jpeg_ms),
+                        "received_frames": int(self.received_frames),
+                        "completed_frames": int(self.completed_frames),
+                        "input_dropped": int(self.input_dropped),
+                        "web_dropped": int(self.web_dropped),
+                        "fast_nv12": bool(fast_nv12),
+                    }
+                )
+                self.frames.update_alignment(alignment)
+                self.last_error = ""
+                return
+            if self.inference_pause_logged:
+                self.get_logger().info("SEARCH BPU resumed")
+                self.inference_pause_logged = False
             outputs = self.model.forward(model_input)
             inference_done = time.monotonic()
+            decode_score = self.args.score
+            if (
+                self.args.operation_mode == "search"
+                and self.search_lock_box is None
+            ):
+                decode_score = min(
+                    self.args.score, self.args.search_acquire_score
+                )
             boxes, scores, class_ids = decode_yolov5(
                 outputs,
                 self.model_width,
                 self.model_height,
-                self.args.score,
+                decode_score,
             )
             selected = material_agnostic_nms(
                 boxes,
@@ -1121,9 +1522,97 @@ class Yolov5CameraNode(Node):
                 self.args.max_det,
             )
 
+            if self.args.operation_mode == "search":
+                target = self.choose_search_target(
+                    frame_shape,
+                    boxes,
+                    scores,
+                    class_ids,
+                    selected,
+                    resize_ratio,
+                    pad_x,
+                    pad_y,
+                    frame,
+                )
+                alignment = self.update_nearest_alignment(
+                    target, (original_height, original_width), now
+                )
+                if frame is not None:
+                    self.draw_vehicle_center(frame, lightweight=True)
+                    for overlay in self.search_color_overlays:
+                        ox1, oy1, ox2, oy2 = overlay["box"]
+                        cv2.rectangle(
+                            frame,
+                            (ox1, oy1),
+                            (ox2, oy2),
+                            overlay["color"],
+                            2,
+                        )
+                if target is not None and frame is not None:
+                    x1, y1, x2, y2 = target["box"]
+                    target_x = int(round((x1 + x2) / 2.0))
+                    target_y = int(round((y1 + y2) / 2.0))
+                    marker_color = target.get(
+                        "display_color", (0, 255, 255)
+                    )
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), marker_color, 2)
+                    cv2.circle(frame, (target_x, target_y), 4, marker_color, -1)
+                self.frames.update_targets([])
+
+                completed_now = time.monotonic()
+                if self.last_completed_time > 0.0:
+                    current_fps = 1.0 / max(
+                        completed_now - self.last_completed_time, 1e-6
+                    )
+                    self.smoothed_fps = (
+                        current_fps
+                        if self.smoothed_fps == 0.0
+                        else self.smoothed_fps * 0.9 + current_fps * 0.1
+                    )
+                self.last_completed_time = completed_now
+                alignment.update(
+                    {
+                        "fps": float(self.smoothed_fps),
+                        "processing_ms": float((completed_now - started) * 1000.0),
+                        "decode_ms": float((decode_done - started) * 1000.0),
+                        "preprocess_ms": float(
+                            (preprocess_done - decode_done) * 1000.0
+                        ),
+                        "inference_ms": float(
+                            (inference_done - preprocess_done) * 1000.0
+                        ),
+                        "postprocess_ms": float(
+                            (completed_now - inference_done) * 1000.0
+                        ),
+                        "jpeg_ms": float(self.jpeg_ms),
+                        "received_frames": int(self.received_frames),
+                        "completed_frames": int(self.completed_frames + 1),
+                        "input_dropped": int(self.input_dropped),
+                        "web_dropped": int(self.web_dropped),
+                        "fast_nv12": bool(fast_nv12),
+                        "search_stage": (
+                            "track_align"
+                            if self.search_lock_box is not None
+                            else "acquire_color"
+                        ),
+                    }
+                )
+                self.frames.update_alignment(alignment)
+                if frame is not None:
+                    self.last_search_render_time = now
+                    self.queue_jpeg(frame)
+                self.completed_frames += 1
+                if self.completed_frames == 1:
+                    self.get_logger().info(
+                        f"First inference frame completed; fast_nv12={fast_nv12}"
+                    )
+                self.last_error = ""
+                return
+
             measured_targets = []
             stereo_targets = []
             search_targets = []
+            hazard_targets = []
             accepted_targets = 0
             hazard_detected = False
             for index in selected:
@@ -1186,9 +1675,10 @@ class Yolov5CameraNode(Node):
                     display_name = f"{class_name}_color_unknown"
                     color = (0, 255, 255)
 
-                if detected_color == "lightblue":
+                if detected_color == "lightblue" and class_id != 3:
                     hazard_detected = True
                     display_name = "DANGER_lightblue_cube_NOT_TARGET"
+                    hazard_targets.append({"box": (x1, y1, x2, y2)})
 
                 distance_cm = None
                 if (
@@ -1239,8 +1729,24 @@ class Yolov5CameraNode(Node):
                 search_targets.sort(key=lambda item: item["size_px"], reverse=True)
                 nearest_targets = search_targets[:1]
             else:
-                stereo_targets.sort(key=lambda item: item["range"])
-                nearest_targets = stereo_targets[
+                # DEPTH must verify the material that SEARCH placed on the
+                # vehicle axis. An unrelated valid object at the image edge
+                # must not hide a centered light-blue hazard rejection.
+                centered_hazard = any(
+                    self.box_center_inside_corridor(
+                        target["box"], original_width, original_height
+                    )
+                    for target in hazard_targets
+                )
+                centered_stereo_targets = [
+                    target
+                    for target in stereo_targets
+                    if self.box_center_inside_corridor(
+                        target["box"], original_width, original_height
+                    )
+                ]
+                centered_stereo_targets.sort(key=lambda item: item["range"])
+                nearest_targets = centered_stereo_targets[
                     : min(1, self.args.depth_targets)
                 ]
             nearest = nearest_targets[0] if nearest_targets else None
@@ -1249,6 +1755,18 @@ class Yolov5CameraNode(Node):
                 (original_height, original_width),
                 now,
             )
+            if self.args.operation_mode == "depth" and centered_hazard:
+                nearest_targets = []
+                nearest = None
+                alignment.update(
+                    {
+                        "state": "hazard_rejected",
+                        "message": "深度确认拒绝：中轴区域为浅蓝危险物，返回搜索",
+                        "aligned": False,
+                        "hazard_detected": True,
+                    }
+                )
+                self.frames.update_alignment(alignment)
 
             if nearest is not None:
                 x1, y1, x2, y2 = nearest["box"]
@@ -1414,6 +1932,7 @@ class Yolov5CameraNode(Node):
             )
             alignment["jpeg_ms"] = float(self.jpeg_ms)
             alignment["received_frames"] = int(self.received_frames)
+            alignment["completed_frames"] = int(self.completed_frames + 1)
             alignment["input_dropped"] = int(self.input_dropped)
             alignment["web_dropped"] = int(self.web_dropped)
             self.frames.update_alignment(alignment)
@@ -1498,6 +2017,28 @@ def parse_args():
     )
     parser.add_argument("--qos", choices=("reliable", "sensor"), default="reliable")
     parser.add_argument("--score", type=float, default=0.25)
+    parser.add_argument(
+        "--search-acquire-score",
+        type=float,
+        default=0.12,
+        help="lower YOLO score allowed only for orange HSV-confirmed acquisition",
+    )
+    parser.add_argument("--search-lock-iou", type=float, default=0.15)
+    parser.add_argument("--search-lock-lost-frames", type=int, default=3)
+    parser.add_argument("--search-align-gap-frames", type=int, default=1)
+    parser.add_argument("--search-align-latch-sec", type=float, default=0.6)
+    parser.add_argument(
+        "--search-far-end-y-ratio",
+        type=float,
+        default=0.30,
+        help="SEARCH top-image ratio over which the far corridor is widened",
+    )
+    parser.add_argument(
+        "--search-far-min-half-width-px",
+        type=float,
+        default=12.0,
+        help="minimum SEARCH corridor half-width at the top of the processed image",
+    )
     parser.add_argument("--nms", type=float, default=0.45)
     parser.add_argument("--max-det", type=int, default=20)
     parser.add_argument("--max-fps", type=float, default=15.0)
@@ -1542,6 +2083,19 @@ def parse_args():
     parser.add_argument("--calibration-interval", type=float, default=0.5)
     parser.add_argument("--quality", type=int, default=80, choices=range(1, 101))
     parser.add_argument("--web-fps", type=float, default=10.0)
+    parser.add_argument(
+        "--pause-inference-file",
+        default="",
+        help=(
+            "SEARCH only: while this file exists, skip YOLO/BPU inference but "
+            "continue publishing the latest raw-camera web preview"
+        ),
+    )
+    parser.add_argument(
+        "--external-depth-result-file",
+        default="",
+        help="optional JSON snapshot exposed to the persistent SEARCH page",
+    )
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8085)
     return parser.parse_args()
@@ -1551,6 +2105,22 @@ def main():
     args = parse_args()
     if not 0.0 <= args.score <= 1.0:
         raise ValueError("--score must be between 0 and 1")
+    if not 0.0 <= args.search_acquire_score <= args.score:
+        raise ValueError("--search-acquire-score must be between 0 and --score")
+    if not 0.0 < args.search_lock_iou <= 1.0:
+        raise ValueError("--search-lock-iou must be in (0, 1]")
+    if args.search_lock_lost_frames < 1:
+        raise ValueError("--search-lock-lost-frames must be positive")
+    if not 0 <= args.search_align_gap_frames < args.search_lock_lost_frames:
+        raise ValueError(
+            "--search-align-gap-frames must be smaller than lock-lost-frames"
+        )
+    if not 0.2 <= args.search_align_latch_sec <= 2.0:
+        raise ValueError("--search-align-latch-sec must be in [0.2, 2.0]")
+    if not 0.0 < args.search_far_end_y_ratio <= 1.0:
+        raise ValueError("--search-far-end-y-ratio must be in (0.0, 1.0]")
+    if args.search_far_min_half_width_px < 0.0:
+        raise ValueError("--search-far-min-half-width-px must be non-negative")
     if not 0.0 <= args.nms <= 1.0:
         raise ValueError("--nms must be between 0 and 1")
     if args.max_det < 1:
@@ -1575,8 +2145,8 @@ def main():
         raise ValueError("--align-angle-deg must be in (0.0, 30.0]")
     if not 1 <= args.angle_window <= 30:
         raise ValueError("--angle-window must be between 1 and 30")
-    if args.max_fps < 0.0 or args.web_fps < 0.0:
-        raise ValueError("--max-fps and --web-fps cannot be negative")
+    if args.max_fps < 0.0 or args.web_fps < -1.0:
+        raise ValueError("--max-fps must be non-negative; --web-fps may be -1")
 
     frames = DistanceFrameStore()
     placeholder = np.zeros((360, 640, 3), dtype=np.uint8)
@@ -1593,13 +2163,30 @@ def main():
     ok, encoded = cv2.imencode(".jpg", placeholder)
     if ok:
         frames.update(encoded.tobytes())
+    node = None
+    spin_thread = None
+    server = None
     rclpy.init()
-    node = Yolov5CameraNode(args, frames)
-    spin_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
-    spin_thread.start()
-    server = ReusableThreadingHTTPServer(
-        (args.host, args.port), make_clean_handler(frames, PAGE)
-    )
+    try:
+        node = Yolov5CameraNode(args, frames)
+        if not rclpy.ok():
+            print("ROS shutdown requested while the vision node was starting.")
+            return
+        spin_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
+        spin_thread.start()
+        server = ReusableThreadingHTTPServer(
+            (args.host, args.port),
+            make_clean_handler(frames, PAGE, args.external_depth_result_file),
+        )
+    except Exception:
+        # rclpy's default signal handler invalidates the context immediately.
+        # If the supervisor is stopping us during a slow BPU model load, leave
+        # quietly instead of continuing into create_subscription() and printing
+        # a misleading RCLError traceback.
+        if not rclpy.ok():
+            print("ROS shutdown requested while the vision node was starting.")
+            return
+        raise
 
     def stop(_signum=None, _frame=None):
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -1610,12 +2197,15 @@ def main():
     try:
         server.serve_forever()
     finally:
-        server.server_close()
-        node.stop_workers()
-        node.destroy_node()
+        if server is not None:
+            server.server_close()
+        if node is not None:
+            node.stop_workers()
+            node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
-        spin_thread.join(timeout=2)
+        if spin_thread is not None:
+            spin_thread.join(timeout=2)
 
 
 if __name__ == "__main__":
