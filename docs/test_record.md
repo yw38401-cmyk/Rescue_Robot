@@ -1422,3 +1422,10 @@
 - 触发式深度监督脚本不再以固定2秒睡眠判定SEARCH/DEPTH节点已经完成启动，而是等待各自`alignment.json`端点可用，最长15秒；常驻相机、StereoNet、SEARCH或DEPTH进程异常退出时会明确报告PID名称后统一停止。
 - Python启动阶段若收到监督脚本的停止信号，检测到ROS context已经失效后安静退出，避免BPU加载完成后继续创建订阅并输出误导性的`context is invalid` traceback。
 - 修改前的Python主程序和Shell监督脚本已分别保存在`rdk_vision/materials_alignment/backups/`，不参与正式启动。本地主程序、4个辅助/备份Python文件的`py_compile`通过；正式及备份Shell的`bash -n`通过；深度快照3项单元测试和`git diff --check`通过。`test_search_nv12.py`因Codex捆绑Python缺少OpenCV未重跑。RDK端实际启动、远端宽度效果、重复深度触发和无风扇温升仍待上传实测。
+
+## 2026-08-28 安全区六关键点 Pose 运行程序入库
+
+- 在`rdk_vision/safezone_pose_runtime/`加入独立安全区检测程序、132GS相机启动脚本、网页公共组件和部署说明；程序不发送电机命令，安全区结果尚未接入正式任务控制。
+- 模型输出包含安全区框和6个语义关键点。两个隔板点及最少可见点满足阈值时才连接左右放置区域；远景仅保留检测框，不猜测关键点。
+- 后处理兼容RDK Runtime返回的`(1,23,8400)`与`(1,23,8400,1)`输出包装。`.bin`继续按仓库规则单独部署，不新增模型二进制提交。
+- 本次完成Python语法、Shell语法和Git差异检查；RDK实机相机输入、BPU推理、关键点位置、网页连续性和停止清理仍需部署后复验。异常时在启动终端按`Ctrl+C`，必要时停止`safezone_pose_camera_web.py`和`mipi_cam`；该程序不具备运动许可。
