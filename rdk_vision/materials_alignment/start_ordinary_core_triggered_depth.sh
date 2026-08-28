@@ -7,6 +7,7 @@ source /opt/tros/humble/setup.bash
 APP_SCRIPT="${APP_SCRIPT:-$SCRIPT_DIR/ordinary_core_nearest_align_web.py}"
 GATE_SCRIPT="${GATE_SCRIPT:-$SCRIPT_DIR/stereo_frame_gate.py}"
 SNAPSHOT_SCRIPT="${SNAPSHOT_SCRIPT:-$SCRIPT_DIR/depth_snapshot_client.py}"
+TARGET_SELECTOR_SCRIPT="${TARGET_SELECTOR_SCRIPT:-$SCRIPT_DIR/continuous_target_selector.py}"
 MODEL="${MODEL:-/home/sunrise/gs132_web/models/competition_four_classes_yolov5s_v1_640x640_nv12.bin}"
 SEARCH_CONFIG="${SEARCH_CONFIG:-$SCRIPT_DIR/vehicle_center_search_config.json}"
 DEPTH_CONFIG="${DEPTH_CONFIG:-$SCRIPT_DIR/vehicle_center_range_config.json}"
@@ -351,7 +352,8 @@ if ! [[ "$CLEAR_CONFIRM_POLLS" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 for required in \
-  "$APP_SCRIPT" "$GATE_SCRIPT" "$SNAPSHOT_SCRIPT" "$MODEL" \
+  "$APP_SCRIPT" "$GATE_SCRIPT" "$SNAPSHOT_SCRIPT" \
+  "$TARGET_SELECTOR_SCRIPT" "$MODEL" \
   "$SEARCH_CONFIG" "$DEPTH_CONFIG"; do
   [[ -f "$required" ]] || {
     echo "Required file not found: $required" >&2
@@ -365,7 +367,8 @@ for command_name in ros2 python3 curl pgrep pkill; do
   }
 done
 python3 -m py_compile \
-  "$APP_SCRIPT" "$GATE_SCRIPT" "$SNAPSHOT_SCRIPT" "$SCRIPT_DIR/search_nv12.py"
+  "$APP_SCRIPT" "$GATE_SCRIPT" "$SNAPSHOT_SCRIPT" \
+  "$TARGET_SELECTOR_SCRIPT" "$SCRIPT_DIR/search_nv12.py"
 
 if pgrep -x mipi_cam >/dev/null 2>&1 || \
    pgrep -f '/stereonet_model_node( |$)' >/dev/null 2>&1; then

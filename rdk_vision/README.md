@@ -22,6 +22,10 @@ sudo ./start_ordinary_core_triggered_depth.sh
 完整的PowerShell部署、MobaXterm启动、双终端诊断、远端中心宽度参数和安全停止方法见
 [`materials_alignment/README.md`](materials_alignment/README.md#纯视觉触发式深度mipi常驻)。
 
+需要持续读取最近可拾取物资的真实双目距离和中轴角度时，可改用
+[`materials_alignment/start_ordinary_core_continuous_stereo.sh`](materials_alignment/start_ordinary_core_continuous_stereo.sh)。该入口让StereoNet、YOLO和OpenCV HSV始终运行，目标上游约10 FPS，实际帧率取决于RDK负载；它同样只做视觉，不连接电控。详细说明见
+[`materials_alignment/README.md`](materials_alignment/README.md#连续stereonet--yolo--opencv纯视觉模式)。
+
 尚未实现：
 - 伤员及其他赛项目标的完整识别覆盖。
 - 比赛场地边界感知。

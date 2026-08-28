@@ -21,6 +21,8 @@ YOLO与对准逻辑，另一个线程负责网页JPEG压缩。处理速度短时
 
 - `ordinary_core_nearest_align_web.py`：识别、深度、目标选择、对准判断和网页服务。
 - `start_ordinary_core_nearest_align.sh`：一键启动 StereoNet 和主程序，包含温度保护。
+- `continuous_target_selector.py`：连续深度模式按有效相机直线距离排序的纯函数。
+- `start_ordinary_core_continuous_stereo.sh`：StereoNet、YOLO和OpenCV全程开启的纯视觉入口。
 - `start_ordinary_core_two_stage.sh`：高速YOLO搜索与低速StereoNet深度之间自动切换的安全监督脚本。
 - `start_vehicle_center_search_range_web.sh`：可选的原始左目搜索中心范围检查/调整工具。
 - `ordinary_core_static_angle_web.py`：静止物块相对车身中轴角度、距离和横向偏移测试页面。
@@ -41,6 +43,8 @@ ssh sunrise@172.20.10.6 "mkdir -p /home/sunrise/gs132_web/models"
 
 scp .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
     .\rdk_vision\materials_alignment\start_ordinary_core_nearest_align.sh `
+    .\rdk_vision\materials_alignment\continuous_target_selector.py `
+    .\rdk_vision\materials_alignment\start_ordinary_core_continuous_stereo.sh `
     .\rdk_vision\materials_alignment\start_ordinary_core_two_stage.sh `
     .\rdk_vision\materials_alignment\start_vehicle_center_search_range_web.sh `
     .\rdk_vision\materials_alignment\ordinary_core_static_angle_web.py `
@@ -226,6 +230,82 @@ touch /tmp/ordinary_core_two_stage.force_search
 
 搜索处理图宽度为640像素，默认`SEARCH_FX=234.5592382`与该处理宽度对应，足够用于中心范围与近零角度诊断，但不能视为已完成相机到车体的绝对角度外参标定。
 
+## 连续StereoNet + YOLO + OpenCV纯视觉模式
+
+`start_ordinary_core_continuous_stereo.sh`是与20 FPS触发式方案并存的第二套启动入口，复用同一个主程序和标定参数，不覆盖触发式版本，也不连接电控：
+
+1. StereoNet以默认10 FPS持续输出校正左图和深度图。
+2. 每帧运行YOLO，并对每个YOLO候选框持续执行OpenCV HSV颜色确认。
+3. 绿色普通物资、黑色核心物资和橙色伤员属于可拾取候选；浅蓝危险物与`safe_zone`只显示，颜色不符合的框保持待确认但不参与最近目标排序。
+4. 只保留具有新鲜、有限且有效StereoNet深度的可拾取候选，按相机直线距离`R`从近到远排序；第1名是当前目标，默认网页同时列出最近3个候选距离。
+5. 对第1名持续计算目标中心与标定车体中轴在同一高度处的像素偏差和水平角度；目标不必先进入中心范围才能被选中或测距。
+6. 所有输入队列仍为最新帧容量1，处理不足10 FPS时丢弃旧帧，不积压历史画面。
+
+这套模式用实时距离和角度换取较低帧率。默认上游为10 FPS，但StereoNet、YOLO和HSV同时运行后的实际帧率必须以网页实测为准，不能保证固定达到10 FPS。
+
+### PowerShell上传
+
+```powershell
+scp `
+  .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
+  .\rdk_vision\materials_alignment\continuous_target_selector.py `
+  .\rdk_vision\materials_alignment\start_ordinary_core_nearest_align.sh `
+  .\rdk_vision\materials_alignment\start_ordinary_core_continuous_stereo.sh `
+  sunrise@172.20.10.6:/home/sunrise/gs132_web/
+```
+
+必须保留RDK上已经按StereoNet校正画面标定的：
+
+```text
+/home/sunrise/gs132_web/vehicle_center_range_config.json
+```
+
+### MobaXterm启动
+
+```bash
+cd /home/sunrise/gs132_web
+sed -i 's/\r$//' \
+  start_ordinary_core_nearest_align.sh \
+  start_ordinary_core_continuous_stereo.sh
+chmod +x \
+  start_ordinary_core_nearest_align.sh \
+  start_ordinary_core_continuous_stereo.sh
+
+python3 -m py_compile \
+  ordinary_core_nearest_align_web.py \
+  continuous_target_selector.py
+bash -n start_ordinary_core_nearest_align.sh
+bash -n start_ordinary_core_continuous_stereo.sh
+
+sudo ./start_ordinary_core_continuous_stereo.sh
+```
+
+浏览器打开`http://172.20.10.6:8086`。默认等价参数为：
+
+```bash
+sudo env FPS=10.0 MAX_FPS=12 WEB_FPS=10 DEPTH_TARGETS=3 \
+  ./start_ordinary_core_continuous_stereo.sh
+```
+
+第二个MobaXterm会话可持续查看最近目标状态：
+
+```bash
+watch -n 0.5 'curl -s http://127.0.0.1:8086/alignment.json'
+```
+
+重点字段：`name`、`range`、`z`、`raw_angle_deg`、`error_px`、`aligned`、`fps`、`depth_samples`。其中`range`是相机到目标的三维直线距离，`z`是相机前向深度；控制逼近距离前仍需标定相机到车头套框的纵向安装偏移。
+
+检查StereoNet图像、深度频率和进程：
+
+```bash
+source /opt/tros/humble/setup.bash
+ros2 topic hz /StereoNetNode/rectified_image
+ros2 topic hz /StereoNetNode/stereonet_depth
+pgrep -af 'mipi_cam|stereonet|ordinary_core_nearest'
+```
+
+正常停止时在启动终端按`Ctrl+C`，等待StereoNet、YOLO网页和MIPI一起退出。该模式不会发送UART命令或驱动车轮。
+
 ## 纯视觉触发式深度（MIPI常驻）
 
 `start_ordinary_core_triggered_depth.sh`用于当前纯视觉验证，不连接电控，也不发送任何运动指令。它与旧两阶段脚本的关键区别是：
@@ -247,11 +327,12 @@ SEARCH确认对准后会把`aligned=true`锁存默认0.6秒，避免20 FPS推理
 
 ### 新版文件部署（Windows PowerShell）
 
-下面命令从仓库根目录执行。新版需要同时部署5个文件，不能只上传主Python文件：
+下面命令从仓库根目录执行。新版需要同时部署6个文件，不能只上传主Python文件：
 
 ```powershell
 scp `
   .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
+  .\rdk_vision\materials_alignment\continuous_target_selector.py `
   .\rdk_vision\materials_alignment\search_nv12.py `
   .\rdk_vision\materials_alignment\stereo_frame_gate.py `
   .\rdk_vision\materials_alignment\depth_snapshot_client.py `
@@ -283,7 +364,7 @@ sed -i 's/\r$//' start_ordinary_core_triggered_depth.sh
 chmod +x start_ordinary_core_triggered_depth.sh
 
 python3 -m py_compile \
-  ordinary_core_nearest_align_web.py search_nv12.py \
+  ordinary_core_nearest_align_web.py continuous_target_selector.py search_nv12.py \
   stereo_frame_gate.py depth_snapshot_client.py
 bash -n start_ordinary_core_triggered_depth.sh
 

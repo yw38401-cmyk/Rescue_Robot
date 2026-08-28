@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source /opt/tros/humble/setup.bash
 
 APP_SCRIPT="${APP_SCRIPT:-$SCRIPT_DIR/ordinary_core_nearest_align_web.py}"
+OPERATION_MODE="${OPERATION_MODE:-depth}"
 PORT="${PORT:-8086}"
 FPS="${FPS:-10.0}"
 TEMP_STOP_MILLIC="${TEMP_STOP_MILLIC:-82000}"
@@ -63,7 +64,8 @@ if [[ ! -f "$APP_SCRIPT" ]]; then
   exit 1
 fi
 
-python3 -m py_compile "$APP_SCRIPT"
+python3 -m py_compile \
+  "$APP_SCRIPT" "$SCRIPT_DIR/continuous_target_selector.py"
 
 ros2 launch hobot_stereonet stereonet_model_web_visual_v2.4_int16.launch.py \
   use_mipi_cam:=True stereonet_pub_web:=False \
@@ -87,6 +89,7 @@ if ! pgrep -x mipi_cam >/dev/null 2>&1; then
 fi
 
 python3 -u "$APP_SCRIPT" \
+  --operation-mode "$OPERATION_MODE" \
   --model "$MODEL" --score "$SCORE" --nms "$NMS" \
   --max-fps "$MAX_FPS" --depth-targets "$DEPTH_TARGETS" \
   --web-fps "$WEB_FPS" \
@@ -117,6 +120,7 @@ APP_PID=$!
 WATCH_PID=$!
 
 echo "Nearest-target alignment: http://<RDK-IP>:$PORT"
+echo "Operation mode: $OPERATION_MODE"
 echo "Camera rate: $FPS FPS; center config: $CENTER_CONFIG"
 echo "Latest-frame pipeline: inference max $MAX_FPS FPS; web JPEG max $WEB_FPS FPS"
 echo "Materials: ordinary, core, lightblue danger, casualty (safe zone ignored)"

@@ -33,6 +33,7 @@ except ImportError:
     from hobot_dnn_rdkx5 import pyeasy_dnn as dnn
 
 from camera_web import CameraSubscriber, FrameStore
+from continuous_target_selector import select_nearest_valid_targets
 from search_nv12 import prepare_search_frame
 
 
@@ -67,7 +68,7 @@ PAGE = """<!doctype html>
   <div class="note" id="performance">推理帧率 -- FPS，处理耗时 -- ms</div>
   <img id="video" src="/stream.mjpg" alt="等待相机画面……">
   <div class="note">目标中心点必须位于青色和橙色边界之间，并且相对车身中轴角度接近0°；框内覆盖率只作观察，不参与判定</div>
-  <table><thead><tr><th>顺序</th><th>前向深度 Z</th><th>相机直线距离 R</th><th>有效深度点</th></tr></thead><tbody id="targets"><tr><td colspan="4">等待数据</td></tr></tbody></table>
+  <table><thead><tr><th>顺序</th><th>目标</th><th>前向深度 Z</th><th>相机直线距离 R</th><th>最近目标角度</th><th>有效深度点</th></tr></thead><tbody id="targets"><tr><td colspan="6">等待数据</td></tr></tbody></table>
   <script>
   async function refresh(){try{
     const [d,a,s]=await Promise.all([
@@ -76,7 +77,7 @@ PAGE = """<!doctype html>
       fetch('/depth-result.json',{cache:'no-store'}).then(r=>r.json())
     ]);
     const rows=d.length?d:(s.status==='confirmed'?[{rank:'快照',z:s.z_m,range:s.range_m,samples:s.samples}]:[]);
-    document.getElementById('targets').innerHTML=rows.length?rows.map(x=>`<tr><td>#${x.rank}</td><td>${x.z==null?'--':Number(x.z).toFixed(2)+' m'}</td><td>${x.range==null?'--':Number(x.range).toFixed(2)+' m'}</td><td>${x.samples||0}</td></tr>`).join(''):'<tr><td colspan="4">当前没有有效目标距离</td></tr>';
+    document.getElementById('targets').innerHTML=rows.length?rows.map(x=>`<tr><td>#${x.rank}</td><td>${x.name||'--'}</td><td>${x.z==null?'--':Number(x.z).toFixed(2)+' m'}</td><td>${x.range==null?'--':Number(x.range).toFixed(2)+' m'}</td><td>${x.rank===1&&a.raw_angle_deg!=null?Number(a.raw_angle_deg).toFixed(1)+'°':'--'}</td><td>${x.samples||0}</td></tr>`).join(''):'<tr><td colspan="6">当前没有有效目标距离</td></tr>';
     const e=document.getElementById('alignment');e.className=a.state||'';e.textContent=a.message||'等待目标和深度数据';
     const inference=a.inference_paused?'暂停':`${(a.fps||0).toFixed(1)} FPS / ${(a.processing_ms||0).toFixed(1)} ms`;
     document.getElementById('performance').textContent=`模式 ${a.operation_mode||'--'}，阶段 ${a.search_stage||'--'}，推理 ${inference}，预处理 ${(a.preprocess_ms||0).toFixed(1)} ms，BPU ${(a.inference_ms||0).toFixed(1)} ms，后处理 ${(a.postprocess_ms||0).toFixed(1)} ms，JPEG ${(a.jpeg_ms||0).toFixed(1)} ms，输入丢弃 ${a.input_dropped||0} 帧`;
@@ -697,7 +698,7 @@ class Yolov5CameraNode(Node):
 
         qos = reliable_qos() if args.qos == "reliable" else qos_profile_sensor_data
         self.create_subscription(Image, args.topic, self.on_image, qos)
-        if args.operation_mode == "depth":
+        if args.operation_mode in ("depth", "continuous"):
             self.create_subscription(Image, args.depth_topic, self.on_depth, qos)
         self.create_timer(5.0, self.report_status)
         self.inference_thread = threading.Thread(
@@ -1264,6 +1265,12 @@ class Yolov5CameraNode(Node):
                     f"搜索对准完成，必须停车后切换深度：{nearest['name']}  "
                     f"角度 {raw_angle_deg:+.1f}°  偏差 {error_px:+.1f} px"
                 )
+            elif self.args.operation_mode == "continuous":
+                message = (
+                    f"连续深度最近目标：{nearest['name']}  "
+                    f"距离 {target_range:.2f} m  角度 {raw_angle_deg:+.1f}°  "
+                    f"偏差 {error_px:+.1f} px"
+                )
             else:
                 message = (
                     f"深度阶段目标：{nearest['name']}  "
@@ -1272,16 +1279,30 @@ class Yolov5CameraNode(Node):
                 )
         elif error_px < 0:
             state = "left"
-            message = (
-                f"锁定目标在中轴线左侧：{nearest['name']}  "
-                f"角度 {raw_angle_deg:+.1f}°  偏差 {error_px:+.1f} px"
-            )
+            if self.args.operation_mode == "continuous" and target_range is not None:
+                message = (
+                    f"最近目标在中轴线左侧：{nearest['name']}  "
+                    f"距离 {target_range:.2f} m  角度 {raw_angle_deg:+.1f}°  "
+                    f"偏差 {error_px:+.1f} px"
+                )
+            else:
+                message = (
+                    f"锁定目标在中轴线左侧：{nearest['name']}  "
+                    f"角度 {raw_angle_deg:+.1f}°  偏差 {error_px:+.1f} px"
+                )
         else:
             state = "right"
-            message = (
-                f"锁定目标在中轴线右侧：{nearest['name']}  "
-                f"角度 {raw_angle_deg:+.1f}°  偏差 {error_px:+.1f} px"
-            )
+            if self.args.operation_mode == "continuous" and target_range is not None:
+                message = (
+                    f"最近目标在中轴线右侧：{nearest['name']}  "
+                    f"距离 {target_range:.2f} m  角度 {raw_angle_deg:+.1f}°  "
+                    f"偏差 {error_px:+.1f} px"
+                )
+            else:
+                message = (
+                    f"锁定目标在中轴线右侧：{nearest['name']}  "
+                    f"角度 {raw_angle_deg:+.1f}°  偏差 {error_px:+.1f} px"
+                )
 
         result = {
             "state": state,
@@ -1508,6 +1529,12 @@ class Yolov5CameraNode(Node):
                 decode_score = min(
                     self.args.score, self.args.search_acquire_score
                 )
+            elif self.args.operation_mode == "continuous":
+                # Orange casualty candidates may use the same lower detector
+                # threshold as SEARCH acquisition, but HSV must confirm them.
+                decode_score = min(
+                    self.args.score, self.args.search_acquire_score
+                )
             boxes, scores, class_ids = decode_yolov5(
                 outputs,
                 self.model_width,
@@ -1664,8 +1691,23 @@ class Yolov5CameraNode(Node):
 
                 material_id = COLOR_TO_MATERIAL_ID.get(detected_color)
                 color_accepted = material_id is not None
-                target_eligible = (
+                detector_eligible = (
                     detected_color != "lightblue" and class_id != 3
+                )
+                minimum_color_score = (
+                    self.args.search_acquire_score
+                    if detected_color == "orange"
+                    else self.args.score
+                )
+                color_pickable = (
+                    color_accepted
+                    and detector_eligible
+                    and score >= minimum_color_score
+                )
+                target_eligible = (
+                    color_pickable
+                    if self.args.operation_mode == "continuous"
+                    else detector_eligible
                 )
                 if color_accepted:
                     accepted_targets += 1
@@ -1704,7 +1746,7 @@ class Yolov5CameraNode(Node):
                             "samples": 0,
                         }
                     )
-                if self.args.operation_mode == "depth":
+                if self.args.operation_mode in ("depth", "continuous"):
                     stereo_measurement = self.measure_detection(
                         (x1, y1, x2, y2),
                         (original_height, original_width),
@@ -1723,11 +1765,21 @@ class Yolov5CameraNode(Node):
 
             self.draw_vehicle_center(frame)
 
+            centered_hazard = False
             if self.args.operation_mode == "search":
                 # Without depth, the largest eligible box is the most useful
                 # nearest-target proxy. The depth phase will verify real range.
                 search_targets.sort(key=lambda item: item["size_px"], reverse=True)
                 nearest_targets = search_targets[:1]
+            elif self.args.operation_mode == "continuous":
+                # Continuous mode observes the whole rectified image. OpenCV
+                # color validation has already removed hazards, safe zones and
+                # color-unknown boxes from stereo_targets. Real stereo range,
+                # rather than box size or axis proximity, selects the target.
+                nearest_targets = select_nearest_valid_targets(
+                    stereo_targets,
+                    self.args.depth_targets,
+                )
             else:
                 # DEPTH must verify the material that SEARCH placed on the
                 # vehicle axis. An unrelated valid object at the image edge
@@ -1847,6 +1899,7 @@ class Yolov5CameraNode(Node):
                 [
                     {
                         "rank": rank,
+                        "name": target["name"],
                         "z": target["z"],
                         "range": target["range"],
                         "samples": target["samples"],
@@ -1991,7 +2044,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--operation-mode",
-        choices=("search", "depth"),
+        choices=("search", "depth", "continuous"),
         default="depth",
     )
     parser.add_argument("--topic", default="/StereoNetNode/rectified_image")
