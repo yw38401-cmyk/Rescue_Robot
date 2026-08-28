@@ -14,10 +14,16 @@
 从 Windows PowerShell 上传整个目录后，在 RDK 上启动：
 
 ```bash
-cd /home/sunrise/competition_materials_runtime
+cd /home/sunrise/competition_materials_rdk_runtime_v2
+
 chmod +x start_competition_materials_yolov5_camera.sh
-sudo env PORT=8088 EYE=left SCORE=0.25 \
-  bash ./start_competition_materials_yolov5_camera.sh
+
+sudo env \
+PORT=8088 \
+EYE=left \
+SCORE=0.25 \
+NMS=0.45 \
+bash ./start_competition_materials_yolov5_camera.sh
 ```
 
 浏览器打开 `http://<RDK-IP>:8088`。
