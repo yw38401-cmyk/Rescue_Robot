@@ -1,5 +1,45 @@
 # 实车测试记录
 
+- 2026-08-30 600 mm/s、架空10 s样本`imu_bump_test_20260830_005050.jsonl`观察到运动中多次停转，但STM32仍保持`state=5`且无故障，原测试因此继续运行；本轮IMU基线/后测峰值分别3.2/21.2 deg/s，架空过程中车体或支架振动使IMU漂移数据无效。针对“许可正常但左右轮同时连续零速”的漏检，RDK测试脚本新增起步1 s后连续3帧零轮速（约150 ms）急停并报告`B003`；RDK全量122项（含2项既有预期失败）通过，Python语法检查通过。待上传后复验600架空，禁止手持车体作为IMU测试支撑。
+
+- 2026-08-30 针对600～800 mm/s运动中偶发“卡一下”完成RDK侧修复：网关RDK心跳发送周期由100 ms提高为50 ms，STM32原有400 ms心跳安全超时不放宽；`imu-bump-test`运动阶段新增`state=5`、心跳/remote/IMU/电池状态位实时检查，任一运行许可丢失立即发出急停并报告状态，不再把STM32远程死手停车误判为普通速度波动；另增加运动序号缺口、左右轮同时连续零速（B003）和单侧连续停转（B004）检测，并在正常汇总中记录运动阶段缺口及左右最低轮速。RDK全量122项（含2项既有预期失败）通过，Python语法检查通过；本次未修改STM32源码，沿用已烧录HEX。待上传两个RDK Python文件后，在固定场地从500逐级复验600。
+
+- 2026-08-30 完成平地300 mm/s、前进3 s落地对照`imu_bump_test_20260830_004204.jsonl`：基线角速度均值-0.0563 deg/s、后测-0.0040 deg/s，前后均值差0.0523 deg/s；后测10 s直接积分-0.040 deg，峰值0.1 deg/s，序号缺口0，运动样本65。此次停车后角速度回到接近零，未观察到明显的运动后IMU残余漂移；用户现场确认本轮没有卡顿。该结果可作为低速落地基线，不能单独代表800 mm/s高速表现。
+
+- 2026-08-30 从平地300架空（手持）日志`imu_bump_test_20260830_002913.jsonl`确认“一卡一卡”的直接链路原因：运动约12.168～12.274 s期间STM32状态由`state=5, flags=0x0035`变为`state=1, flags=0x0030`，其中心跳位和remote位同时丢失，约200 ms后恢复为`state=5`；fault始终为0。RDK日志未见`controller_timeout`，UART入站`invalid_frames=0`，故不是RDK客户端命令超时或入站坏帧，而是STM32未在约400 ms窗口内收到连续有效RDK心跳，触发远程死手停车；恢复后重新爬升形成周期性顿挫。此次手持架空导致IMU基线峰值106.7 deg/s、积分-81.5 deg，IMU结果无效，但状态切换证据有效。后续应优先检查RDK→STM32 UART TX线、共地、逻辑电源/电机电源压降和电磁干扰，不能放宽心跳安全门槛；测试脚本还应在运动中检测`state/flags`丢失并立即报告，不要继续把自动停车当作正常运动。
+
+- 2026-08-30 对平地7 s样本`imu_bump_test_20260830_002635.jsonl`补做运动阶段轮速分析，共140帧。左右侧均值约369.6/370.6 mm/s、峰值均854 mm/s；起步后两侧同步升至约844～854 mm/s，随后由约850快速降至100并短暂到0，重新升至约844～854 mm/s后又再次同步降至约100～250 mm/s。用户随后明确该轮全程为平地，因此此前把两次掉速对应到两个减速带的解释错误并已撤销；平地出现两次左右同步近停和重新爬升属于周期性控制异常，不是正常越障冲击。当前优先核对RDK网关150 ms控制客户端超时、STM32远程运动看门狗和底盘闭环状态切换，修复前停止落地高速长距离测试。
+
+- 2026-08-30 增加800 mm/s、连续前进7 s并经过两个减速带的有效样本：前测静止角速度均值0.05427 deg/s、后测0.06950 deg/s，前后均值差绝对值0.01523 deg/s；按该差值折算，后测约10 s窗口内由本轮前后变化对应的额外航向估计误差约0.15 deg。前后峰值均为0.1 deg/s，标准差分别为0.04982/0.04604 deg/s，145帧运动样本且序号缺口0。汇总中的后测直接积分0.687 deg包含测试前已经存在的静止零偏，不能全部归因于减速带。本轮未观察到两个减速带造成明显零偏跃变，但仍需与相同7 s时长的平地重复样本成组比较后才能形成因果结论；程序中的“三个减速带”提示只是当前固定文案，与本轮现场两个减速带数量不一致。
+
+- 2026-08-30 完成`imu-bump-test`新固件首组平地对照与三个连续减速带实测。正式STM32工程经Keil ARMCC5编译为0 Error、0 Warning，Program Size为Code 29432、RO-data 1128、RW-data 364、ZI-data 3652，HEX SHA-256为`C09601683416A5AF95F6CF3863AD4AE7B35C874D1943DFD98FC1147B5D3B521A`；烧录后停车遥测恢复逐帧变化，不再沿用动作结束瞬间的中环冻结值。800 mm/s、前进3 s、前后各静止采样约10 s的平地对照中，前后均值差绝对值为0.0745 deg/s，后测静止角速度直接积分为0.790 deg，峰值0.1 deg/s，序号缺口0。相同参数通过三个连续减速带后，前测均值-0.0085 deg/s、后测均值-0.0035 deg/s，前后均值差绝对值0.005 deg/s，后测静止角速度直接积分为-0.032 deg，峰值0.1 deg/s，序号缺口0。这里的静止积分是传感器残余零偏形成的航向估计误差，不表示平地或减速带使车体真实旋转；一组平地和一组减速带数据不足以区分自然零偏游走、普通行驶振动与减速带的额外影响，因此当前结论为证据不足，脚本保持`DATA_ONLY`。后续应在同一热稳定条件下交替取得至少3组平地和3组减速带样本，比较每轮“后测均值减前测均值”的分布后再判定。烧录前出现的0.6、2.8和-2.9 deg/s恒定值均为旧固件停车冻结残值，不纳入IMU影响判断。
+
+- 2026-08-29 新增统一网关`imu-bump-test`有人值守三个连续减速带IMU影响测试：安全就绪和连续三帧静止后采集过带前角速度基线，按显式速度与显式时长连续直行，时间到立即取消，连续三帧零轮速后等待振动衰减并采集后测；5秒未确认停车发送急停。输出前后角速度均值/标准差/峰值、短窗口积分漂移和采样序号缺口。复核历史实车记录后，默认速度由错误的低速示例修正为800 mm/s：依据为已越障PWM320档的80 counts/20 ms目标及9956 counts/2 m换算结果约804 mm/s。该值是当前统一接口的等效语义目标，当前正式高速PWM上限为1049，并非强制复现历史PWM320钳位。定时运动仅用于有人值守摸底，不进入比赛路径；未冻结两个阈值时只给`DATA_ONLY`。同步修正正式`ODOMETRY.yaw_rate_ddeg_s`停车时引用中环冻结残值的问题。修改后Python语法检查、RDK全量122项（含2项既有预期失败）、STM32全部主机测试和`git diff --check`通过；当前环境无Keil UV4，尚未生成新HEX、烧录或落地实测。
+
+- 2026-08-28 按用户要求撤销单距离临时双目走廊，不再使用x=0.510～0.579的竖直配置。RDK已从`vehicle_center_range_config.json.bak_20260828_2158`恢复原始`vehicle_center_range_config.json`；单目`vehicle_center_search_config.json`从未被覆盖。现场启动脚本复核确认两套配置同时保留且按阶段独立加载：SEARCH使用`/image_combine_raw + vehicle_center_search_config.json`，DEPTH使用`/StereoNetNode/rectified_image + vehicle_center_range_config.json`。仓库中刚新增的临时双目配置文件已删除；只读ROI诊断工具保留但不由任何服务启动。结束时材料与视觉服务均为inactive，未启动车辆。
+
+- 2026-08-28 深度接近链路已取得首个完整成功样本。第二轮诊断临时令`DEPTH_WEB_FPS=5`并抓取实际640×352深度输入画面，确认目标方向和裁剪正确、YOLO已框出绿色方块；只读深度ROI统计进一步确认目标框840/840像素有效，中位0.712 m，内缩ROI 440/440像素有效，中位0.696 m。失败根因不是模型或StereoNet，而是RDK现有`vehicle_center_range_config.json`走廊在目标高度的中心约x=224，实际已由SEARCH确认居中的深度目标中心约x=348.5，故有效目标被`centered_stereo_targets`过滤。原配置已备份为`/home/sunrise/gs132_web/vehicle_center_range_config.json.bak_20260828_2158`；当前仅为本次单距离联调写入保守竖直走廊x=0.510～0.579（640像素下约326～371），仍保留90%框覆盖、连续2帧及±2°角度门槛。复验中SEARCH、三次STM32零轮速确认、6帧深度突发、深度快照、定距离动作依次通过，材料状态完整走完`searching -> planning -> settling -> measuring -> approaching -> complete`，实车执行377 mm后于22:06:47正常完成。结束后总停止，左右轮速连续0 mm/s，`fault_code=0`，电池约11.87 V，材料和视觉服务均已停止。该配置只证明当前约0.68～0.70 m目标可用，尚未用近/中/远多距离重新拖点标定，不能视为比赛全距离正式参数。
+
+- 2026-08-28 按用户要求暂不使用 PB3/PB4/PB5，以 `materials-approach` 的网关 `remote` 语义进行有人值守全链路实车测试。先用 `chassis-test` 下发 80 mm/s、0.5 s 的受限直行，ODOMETRY 实测最大侧速 50 mm/s，取消后连续回到左右 0 mm/s，电池约 12.327 V、`fault_code=0`，确认底盘能够运动和停车。随后按“材料控制先进入 `searching`，视觉后启动”的正确时序测试：SEARCH 在 21:38:48 锁定 `ordinary_green_cube`，材料状态依次为 `searching -> planning -> settling -> measuring`；21:38:51 视觉进入 `VEHICLE_STOPPING` 并收到 STM32 三次零轮速确认，随后进入 `DEPTH_BURST`。StereoNet 门控成功转发 6/6 帧，深度应用也收到并推理 6 帧图像与 6 帧深度，但没有形成任何“YOLO目标+有效深度”组合，12 s 后结果为 `status=timeout, valid_ranges=0`，材料模式按设计进入 fault，未下发接近距离动作。测试结束已执行 `robot-mode stop`，材料和视觉服务均为 inactive。结论：实体按键、UART、底盘运动和零轮速停车握手不是当前阻塞点；完整接近尚未通过，下一步只诊断深度阶段目标/有效深度配对，不得删除低压、看门狗、堵转或停车确认逻辑。
+
+- 2026-08-28 修复视觉服务先于材料控制模式启动时的退出问题：原触发深度编排器若先看到已对准目标，会创建停车请求；当时若`materials-approach`尚未运行，就无人生成三次零轮速确认，5 s后脚本错误退出并关闭MIPI/SEARCH，之后控制器即使启动也只能永久停在`searching`。现停车确认超时仍严格禁止深度突发，同时删除本轮请求文件、保持相机和SEARCH常驻，并等待当前锁存目标离开后再重新布防；没有用定时器冒充停车，也没有放宽三次STM32零轮速门槛。Bash语法检查通过，待重新上传并在RDK验证8086持续存活。
+
+- 2026-08-28 修复恢复“定版视觉脚本”后物资车不运动的问题：原文件保留了YOLO/SEARCH/DEPTH与NV12快速路径，但丢失`materials_approach.py`强制要求的`observation_sequence`、`observed_monotonic_s`、`standoff_mm`和`required_box_inside_ratio`，导致全部视觉帧被控制层判为无效/过期并持续`cancel`。现只恢复视觉到运动的接口与既有对准安全契约：停距300 mm，目标框与标定走廊交集占框面积必须≥0.90且连续2帧才置`aligned`；模型、类别、置信度、运动速度、STM32和低压保护均未修改。两份运行脚本保持字节一致，SHA-256为`1E3C73F074218AAB553D2BF2448AA26C33516AE07A0CD7C9F99AC33A4ADAC4DC`；触发深度脚本显式传递0.90阈值，并修正停车握手提示，RDK端SHA-256为`C9BD1F65B981286863345022AEEC84779DF00386859DADE51886011E4600382D`。新增视觉接口3项主机测试全部通过，材料控制46项中44项通过、2项既有预期失败，Python与Bash语法通过。RDK只读实测`alignment.json`已包含四字段、`standoff_mm=300`、阈值0.9、SEARCH约21.43 FPS；当时画面无合格目标所以`state=waiting`。视觉服务active、材料运动模式inactive、网关active，部署验证未操控车辆。
+
+- 2026-08-27 按用户要求为最近物资接近链补入显式SEARCH入口：RDK控制器初态及视觉无目标态由`waiting`改为`searching`，网页显示“SEARCH：正在搜索可搬运目标，车辆保持停车”；无新鲜有效目标、remote状态未就绪、目标丢失或对准条件撤销时均回到`searching`并持续`cancel`，不发送速度或距离动作。目标出现后仍须原有3个不同视觉序号的停车规划样本才能进入`aligning`。当前SEARCH只做固定摄像头视野内的被动搜索；因场地边界/障碍感知和云台机械安全角未完成，没有加入盲目巡航、原地旋转或云台扫描。新增启动即搜索且无运动输出断言；专项42项（39个正常通过、3个既有预期失败）及RDK全量84项（81个正常通过、3个既有预期失败）完成，Python语法检查通过。控制器、视觉程序和配套启动脚本已上传`192.168.1.204`，远端SHA-256依次为`D8000A2B681B3FD60B8728C6F39DB31D0B221A0C925DA195D424DF2DAC65CCF2`、`A501649B713FD91BF4A29A1B575F5C3F096668B93AB8F63725E3B1D88F8DB976`、`AE6549283855F140DAEFCFC30A3F67A906FA797F81FCEDDDB391F51383D3E5B6`；RDK Python编译与启动脚本`bash -n`通过。首次上传启动脚本时发现Windows CRLF会导致Bash语法错误，已在本地转为LF并重新上传验证。未启动或重启任何服务，`robot-mode@materials-approach.service`保持非运行的`failed`状态；原视觉PID 5250仍运行上传前载入的旧内存代码，需人工停止并重新启动视觉后网页才显示新SEARCH。STM32源码、正式HEX和安全参数均未修改，部署过程没有操控车辆。
+
+- 2026-08-27 PC3电池ADC静态标定与低压锁存实物验收通过。可调电源接整车唯一主电源入口，电池拔除、四轮架空，RDK网关独占`/dev/ttyS1`并使用只读`adc-calibration`租约。实测12.60/12.00/11.70/11.00/10.85 V的ADC稳态中位数为1429/1360.5/1326/1245/1229，五点过原点拟合为113.323 counts/V，等效分压倍率10.950:1。按用户指定单节3.50 V，冻结`raw<1190`连续500 ms锁止；10.55 V附近`raw=1194～1195`正常，10.50 V附近`raw=1189～1190`无连续500 ms误锁，10.45 V附近`raw=1187`正确进入`battery_state=3,state=7,fault=16`。低压监视每次上电即执行，不依赖RDK/按钮/运动许可；用户确认PA10持续长鸣，恢复12.00 V后长鸣及故障仍锁存。同一HEX两次OpenOCD均`Verified OK`；复位后恢复`raw=1361～1362,battery_state=2,lfault=0,state=1`。STM32全部主机回归通过；Keil 0 Error/0 Warning，Code28800/RO1128/RW340/ZI3652，HEX SHA-256`3267DEEB5AB830C353FBCC1CB7BA92430524106B8F28E96D87FD9CF0F93BA21E`。电源面板值未经外部万用表复核，实际3S电池带载压降仍待验收。详见`docs/battery_adc_calibration_20260827.md`。
+
+- 2026-08-27 修复前进高速滑条导致转向半径过大：旧UI把直行滑条直接用于A/D和W+A/D，因`R=v/omega`在角速度仍限60°/s时随线速度增大，1000 mm/s会请求约95.5 cm理论半径而不是300/60实测紧凑锚点。现W直行仍使用0～3000滑条，A/D与W+A/D自动将前进转向线速度限制到300 mm/s，60°/s恢复实测6/66入口；倒车转向仍使用独立倒车滑条。UI逻辑回归更新通过，本修复仅涉及Windows UI，STM32 `16AD9E...`不变、无需重烧。
+
+- 2026-08-27 按用户要求新增独立倒车速度滑条：默认300 mm/s、最高800 mm/s，前进滑条不再限制S键。UI、RDK网关、V1解析器和STM32连续速度入口统一放宽到-800；同时修复旧高PWM判断只比较正线速度、导致负数倒车即使超过300也仍卡在普通PWM上限的问题，现按绝对速度判断。RDK 43项、UI 6项、STM32全部主机测试通过；Keil 0 Error/0 Warning，Code28716/RO1128/RW340/ZI3652，待烧录HEX SHA-256为`16AD9E9F09705FC12047DE6ECF105B4FB7BEBD1FF6B0F9BAC826212D88FBCDBC`。300 mm/s以上倒车尚未实车验证，必须架空从400逐级测试松键PWM0、方向、振动和堵转。
+
+- 2026-08-27 修复舵机测试模式误按WASD导致UI循环重连：根因是`servo-test`按设计拒绝非零底盘命令，但RDK把单条`ValueError`传播到会话外层并关闭TCP。现改为单条拒绝后立即零速/`cancel`、返回`command_rejected`并保持连接；UI根据`hello_ack.linear_limit_mm_s`识别仅舵机模式，直接忽略WASD并提示切换`sudo robot-mode remote`。新增回归后RDK 43项、UI 5项及Python语法检查通过。本修复只涉及RDK/UI，STM32 HEX及`F35E46...`哈希不变，无需重烧。
+
+- 2026-08-27 正式V1两路舵机脱杆标定使能：Windows UI、RDK网关和STM32已接通`ACTUATOR_CMD(0x11)`；PC0/JP307=方框、PC1/JP308=云台，只开放105～162°、1～60°/s并要求底盘零速。上电、模式退出、断连、许可撤销、急停和故障均关脉冲；TIM6改为每个20 ms帧仅2～3次动态边沿中断。RDK 42项、UI 5项、STM32全部主机测试通过，Keil 0 Error/0 Warning，Code28720/RO1128/RW340/ZI3652，待烧录HEX SHA-256为`F35E46E1D7BE6E7293FB855E8A3349D91CFB2E59EC94B9665C05BF666E525C84`。尚未完成脱杆BEC实测、两路方向、安全端点、电流和温升。
+
+- 2026-08-27 撤销电脑遥控“固定300 mm/s+固定60°/s+固定6/66”的错误收口，恢复通用语义速度执行。Windows释放消抖由错误的10 ms恢复为50 ms，以吞掉长按自动重复产生的伪`Release/Press`；A/D单按恢复为按当前速度向前滚动转向，W/S+A/D分别输出前进/倒车转向，角速度滑块恢复5～60°/s。STM32接收RDK车体级`v/omega`后按`R=v/|omega|`推导半径，前进复用Mode118/119左右锚点，倒车复用Mode120～122三点分段模型，小于可靠半径钳在最小命令比，60°/s只作上限。新增UI 4项回归覆盖A/D单键、可调速度/角速度、冲突键停车和消抖下限；底盘回归增加非60°/s内轮不再固定为6的断言。STM32全量主机测试、RDK 40项、UI 4项及Python语法检查通过；Keil 0 Error/0 Warning，Code27320/RO1128/RW324/ZI3596，最终冻结HEX SHA-256为`A326F77FD346869EBC10AFE2286AF77D9F14191C9FFB724723B697D9488F18F7`。本次烧录后冻结65 mm底层参数，后续电脑遥控/手柄只改RDK或上位机；尚待架空验证长按平顺、A/D四向和松键停车。
+
 - 2026-08-27 正式电脑遥控实测参数统一与宽松死手版：UI、RDK、STM32三层倒车上限统一为Mode128实测300 mm/s；W/S+A/D不再使用UI 200 mm/s弧线限速或直行航向环，严格复用Mode116/117/120的60°/s、FF0.70、中环Kp0.4/Ki0.2、外轮20～80、内轮比例0.075且最低6、PWM1049参数，60°/s静止误差起步目标精确为内/外6/66 counts/20 ms。修复STM32 V1解析器残留`-150`限制及倒车直行航向修正符号。remote运动帧500 ms或心跳400 ms短断只立即回零，不再锁存`0x0003/0x0002`；遥控堵转门槛放宽为1200 ms/2%/6 counts，自主参数不变。UI、RDK remote客户端和统一网关发送周期均为20 ms，键松开消抖10 ms，A/D单独按下不运动；松键走高优先级`release→cancel`，零速到达STM32后当周期四PWM清零，不走S曲线慢停。STM32全套主机测试、RDK 40项测试、UI映射与Python语法检查通过；Keil ARMCC5构建0 Error/0 Warning，Code 26828/RO 1128/RW 324/ZI 3596，HEX SHA-256为`5B8149233580B51B8834138F482E91D099A6633A2D66BCC0B76AE6A7AB6DA67C`。尚待上传烧录并架空验收W/S、双向A/D、松键PWM0和断链自动恢复。
 
 - 2026-08-27 正式电脑遥控易用性修正：连续速度模式不再复用自动定距离的600 ms/10%/20 counts堵转门槛，恢复遥控专用800 ms/5%/15 counts包络，完全堵转仍统一停车；S直行倒车的IMU航向保持随倒车运动学反转左右轮差，修复微小偏航被正反馈放大的问题；remote运动命令超过500 ms未刷新时生成零速死手停车而不再报`0x0003`永久锁止，自主模式仍以200 ms超时锁止，RDK心跳400 ms丢失仍锁止。新增回归覆盖三项边界，正式STM32全套主机测试通过；Keil ARMCC5构建0 Error/0 Warning，Program Size `Code=26556, RO-data=1128, RW-data=324, ZI-data=3596`，新HEX SHA-256为`6B9BC45BD833E23CCD9F0471BF3567F43975765E7BC23E5EBB0600D51B95206A`。待架空W/S直行、松键停车及网络抖动实车复验。
@@ -1315,3 +1355,97 @@
 - 2026-08-27按整车无法装车同步万用表测量的实际条件，采用控制板手册100 kΩ/10 kΩ名义分压。低压直接比较原始ADC：低于1218连续500 ms锁止，高于1800视为采样故障；历史实车`raw=1314～1320`约11.65 V位于正常区。换算电压只作近似诊断，不接入前馈补偿。
 - 同时修复`robot-mode`因旧桥单元不存在而提前退出，以及RDK在拆分完整JSON行前错误检查累计缓冲、偶发`UI line too long`的问题。随后按用户复核修正remote架构：口令认证后自动授权且不读取三个按钮，遥控角速度端到端恢复到实测60°/s。STM32全部主机测试、RDK控制17项、转弯参数6项、轮标定/扫描4项测试通过；Keil ARMCC5全量构建`0 Error(s), 0 Warning(s)`，Code 26464、RO 1128、RW 324、ZI 3596；HEX SHA-256为`17AC95B9F9C5B7C7D8B2EDC9EDFFD3FB56431029241534A5947F9BB38DEF93CB`。
 - 尚未形成当前正式版实车通过：RDK上的文件仍是旧哈希`AE6E...3648`，日志只显示旧Mode128 ASCII遥测，网关重启后没有收到正式V1帧。必须上传并烧录`17AC95...93CB`，先确认静止V1遥测/PWM0以及UI认证后自动`state=5`，再进行架空低速和双看门狗验收；PWM1049只在架空低速通过后短按验证。
+# 2026-08-27：正式V1两路舵机脱杆标定使能（待实车）
+
+- Windows UI、RDK网关和STM32均已接通`ACTUATOR_CMD(0x11)`；PC0/JP307=方框，PC1/JP308=云台。
+- 当前只开放105～162°、1～60°/s，默认135°；底盘非零命令时RDK拒绝，STM32还会核对四路PWM和轮目标均为0。
+- 上电、模式退出、断连、运动许可撤销、急停和故障均关闭两路舵机脉冲。
+- RDK单元测试42项、Windows UI逻辑测试5项、STM32全部主机测试通过；新增舵机PWM/限幅/速率/停用专项通过。
+- TIM6采用每个20 ms帧仅2～3次中断的动态边沿调度，不使用原预留的100 kHz持续中断。
+- Keil ARMCC5全量构建0 Error、0 Warning，Code 28720/RO 1128/RW 340/ZI 3652；HEX SHA-256：`F35E46E1D7BE6E7293FB855E8A3349D91CFB2E59EC94B9665C05BF666E525C84`。
+- [ ] 尚未烧录；50 Hz/脉宽、两路方向、BEC电流温升、实际安全端点和接回连杆后的干涉均待实车记录。
+
+## 2026-08-27 最近物资视觉与remote语义控制接入（待实车）
+
+- 从RDK `10.62.87.204`只读核对了现场版本：`robot_gateway.py`是`/dev/ttyS1`唯一所有者；现场`materials-approach`旧版以自主租约连接并要求当前正式STM32不会同时发布的状态位，因此只停在waiting，没有形成运动闭环。
+- 仓库新增`rdk_control/modes/materials_approach.py`并改为`GatewayClient("remote")`：不读取PB3/PB4/PB5，不发送PWM或修改STM32参数。对准阶段复用现有300 mm/s、±60°/s四轮同向滚动转向；正式V1不接受零线速度原地旋转，因此未伪造原地转向。
+- 目标连续对准后先取消并等待3个ODOMETRY静止样本，再采集3个新鲜且稳定的深度样本；接近距离为深度中位数减去视觉已有300 mm停距，通过一次`DISTANCE_MOVE_CMD`以现有300 mm/s执行。动作开始后不再用近场视觉反复改写距离，避免盲区造成动作抖动。
+- 新增15项专项测试，覆盖左右对准、视觉过期、瞬时HTTP超时复用但不延长450 ms新鲜度、remote状态位不足/过期、90%框内覆盖和连续2帧双重门控、覆盖率下降立即取消、三帧深度稳定性、带/不带ODOMETRY的停车测距、完整对准到距离动作、当前正式固件无动作完成上报时的保守释放、已在停距内和网关故障；全量发现的RDK控制测试合计58项全部通过，相关Python文件`py_compile`通过。
+- [ ] 修正版已部署RDK并完成一次用户明确要求跳过架空的短距离落地联调；滚动转向方向、深度到前保险杠实际停距和距离精度仍未通过。后续测试必须人员扶住总电源，先确认`state=5`、四轮PWM0和新鲜视觉；异常先执行`sudo robot-mode stop`，无响应立即切断电机主电源。
+
+- 2026-08-27首次落地接近联调：现场视觉初始`aligned,z=448 mm`，修复版按800 ms停车保持、3帧深度中位数生成并下发`146 mm`距离动作，日志进入`settling -> measuring -> approaching`。当前正式STM32未发布ODOMETRY/动作完成事件，因此RDK使用最慢80 mm/s加5 s的保守观察窗口并最终取消；STM32仍在本机按编码器目标停车。动作中RDK的350 ms STATUS诊断新鲜度在BPU高负载下误触发一次取消，网关同期有效帧持续增长、非法帧0、无故障；已将RDK诊断容忍改为1 s，真实失联仍由STM32 400/500 ms双看门狗停车。视觉复测`z=177 mm`，与命令量不一致，近场深度和相机到车头几何不能作为距离通过证据；待用户补充实体位移及车头到物资间距，本轮不判定距离精度通过。
+- 同步用户修改的视觉对准判据：YOLO检测框与车辆对准多边形交集面积占框面积必须≥0.90，连续2帧才置`aligned=true`，任一帧低于0.90立即清除。`alignment.json`增加`box_inside_ratio`和`required_box_inside_ratio`，同时保留联调所需观测序号、单调时间戳和300 mm停距；RDK控制层不只信任`aligned`布尔值，还显式要求覆盖率≥视觉报告阈值且不低于0.90、`confirm_count>=2`。启动脚本参数同步改为`ALIGN_BOX_INSIDE_RATIO=0.90`，避免重启时继续传已删除的`--align-clear-ratio`。
+- 2026-08-27 04:27第二次落地接近联调：启动前视觉为`state=right,z≈1778 mm,box_inside_ratio=0.0,aligned=false`，控制器先执行受限滚动转向；日志多次出现`aligning -> settling -> waiting`，证明覆盖率跌破90%时会撤销对准并重新搜索。04:27:49重新稳定对准，随后`settling -> measuring -> approaching`，生成并执行`68 mm`距离动作；04:27:55进入`complete`并由systemd正常退出。运行区间未记录fault/error，网关有效帧持续增长且非法帧为0；结束后已执行`robot-mode stop`，恢复`RESCUE_MATERIAL_APPROACH_ENABLED=false`，模式为inactive，`/dev/ttyS1`仍仅由网关PID 1053占用。最终视觉为`waiting`且目标离开有效识别范围。现场实际位移、车头到物资距离及最终PWM0尚无独立物理/完整SPD4证据；当前标定读取端收到的SPD4缺少`vreq/wreq/p1..p4/d1..d4`，因此本轮只记为软件状态机完成，不判定物理停距通过。
+- 针对接近中线时固定±60°/s容易过调，RDK对准命令增加连续S形角速度调度：保持线速度300 mm/s不停驶，远离中线仍使用60°/s上限；进入对准带后以`|error_px|/tolerance_px`经过三次smoothstep降至12°/s，每50 ms角速度最多变化6°/s。跨中线不发送`cancel`，而是在连续速度命令中让角速度平滑经过0后反向。STM32的PWM、轮速PI、航向环、轮径和距离参数未改。新增近轴/半带/带边界、左右符号、斜率限制和平滑过零不停车测试；本地专项18项和全量61项通过，RDK现场专项18项和现有全量58项通过，Python编译通过。现场测试目录比本地少3项其他模块测试，未为本次功能扩大部署范围；尚待有人值守落地复测过调次数与进入90%覆盖区的时间。
+- 现场S形首轮在目标仍约1.67 m时停车，日志明确为`04:59:19 waiting -> aligning`、`04:59:24 aligning -> fault`和`nearest target did not align within 5 seconds`；没有进入`settling/measuring/approaching`，因此不是距离计算提前停车。整改为进展感知超时：中心误差比历史最佳至少改善0.1个视觉带宽，或框内覆盖率比历史最佳提高至少2个百分点，才刷新5秒无进展计时；持续改善允许超过5秒，但15秒总硬上限始终有效。进入90%后又掉出时保留同一目标的总计时，不能借反复`settling -> waiting`无限延长。新增4项测试后本地专项22项、全量65项通过；修正版已部署RDK，现场专项22项和现有全量62项通过，尚待实车复测。
+- 应用户要求进一步增强S形减速：满角速度边界由1个视觉带宽外移到3个带宽，近中线角速度由12°/s降为8°/s；在0.5/1/2/3个带宽处的目标角速度约为11.9/21.5/46.5/60°/s。线速度300 mm/s、60°/s上限、每50 ms最多变化6°/s及进展/硬超时保护不变，STM32参数未改。本地专项22项、全量65项和Python编译通过，已部署RDK，尚待实车复测。
+- 视觉帧率现场对照：原10 FPS采集时网页约10.05 FPS、单帧约92 ms；把相机采集与应用上限同时改为15 FPS后，实际降为约7.1 FPS、单帧123～141 ms，确认StereoNet与YOLO争用BPU导致过载，已回退10 FPS。用户现场视觉版新增`raw_angle_deg/angle_deg/lateral_m`及5帧角度中值，但一度丢失`observation_sequence/observed_monotonic_s/standoff_mm`而使控制层永久判旧；现已完整合并两组字段并部署，实时JSON恢复角度、覆盖率、序号、时间戳和300 mm停距，约10.05 FPS/91.7 ms。继续提速需设计只保留最新帧的异步接收、推理、时间戳配对和JPEG编码流水线，并验证BPU并行收益。
+- 2026-08-27按用户要求加入近场倒车弧线规划：先停车读取3个不同`observation_sequence`的`angle_deg/z`，角度中值必须满足偏左负、偏右正；RDK转成车辆逆时针为正的相反角速度符号。正式300 mm/s、60°/s命令的理论半径286.5 mm小于下位机实测钳位，策略使用前进左/右422.55/420.85 mm和倒车401.25 mm冻结锚点，以`standoff_mm+422.55 mm`决定近场倒车或远场前进。倒车达到该视觉净空、已对准或1.5 s时取消，完整等待800 ms后才切回前进；按300 mm/s计算最坏连续倒车请求约450 mm。目标身份变化、角度符号矛盾、视觉/STATUS过期或故障均不启动/立即取消。下位机代码和全部冻结参数未改，语义转弯继续经过STM32板载IMU角速度环。新增角度符号、半径阈值、近场倒车、视觉净空提前换向、1.5 s上限及800 ms换向测试；本地专项28项、RDK控制全量71项和Python编译通过。运行脚本已部署到RDK，SHA-256为`C57C40D5291AFA559B5BF76A810083A311147D54FCAA981564B9CAAC2BA9D4D4`；RDK专项28项和现场现有全量68项通过。现场视觉只读核对为`state=left,angle_deg=-0.2603,z=0.6655 m`，符合左负约定。结束时`materials-approach`为inactive、使能false，`/dev/ttyS1`仍仅由网关PID 1053占用；尚未驱动车轮。实车必须先架空验证前进/倒车左右方向，再在车后至少0.8 m净空下落地测轨迹、换向PWM0和最终停距。
+
+## 2026-08-27 RDK直连Xbox手柄遥控（已部署，待架空运动验收）
+
+- 新增`rdk_control/modes/gamepad_control.py`和互斥`gamepad`模式，仍由`robot_gateway.py`独占`/dev/ttyS1`；手柄脚本只通过`GatewayClient`发送线速度、角速度和deadman语义命令。
+- Xbox joydev默认映射为左摇杆X轴0、LT轴2、RT轴5、LB按键4、RB按键5。LT前进、RT倒车、左摇杆X转向均为线性；完整扳机行程默认映射0～50%速度，停车按一次LB切换到50%～100%，再按切回。RB必须持续按住；双扳机冲突、松RB、仅转向、遥测超过500 ms、非`state=5/link=1/lfault=0`或设备断开均生成零速/取消。
+- 新增10项手柄专项测试，RDK控制完整主机脚本全部通过；相关Python文件`py_compile`通过。现场2.4 GHz接收器`3537:1098`的Xbox接口未被RDK 6.1.83内核静态xpad设备表识别；临时注册精确VID/PID后生成`Generic X-Box pad`、`event2`和`js0`。逐项实测确认左摇杆X轴0完整范围`-32767～+32767`，LT轴2和RT轴5均为释放`-32767`、压到底`+32767`，LB按键4、RB按键5。已加入`rescue-xpad-bind.service`供重启后重复绑定。
+- 上传包`rdk_control_gamepad_20260827_lf.tgz`的SHA-256为`E0792AA6B1D01FB55F62E13C5673DC8E3BA756F5BDDF19EBE12840D98BB9C014`；RDK临时目录再次通过10项手柄测试和22项网关测试。部署后零速租约收到`state=5,link=1,lfault=0,bat=11355,braw=1280`；常驻服务输出实测映射及`v=0,w=0,deadman=0`，网关仍为`/dev/ttyS1`唯一所有者。结束时已执行`robot-mode stop`，gamepad inactive、网关active且有效帧持续增加/非法帧0。当前SPD4不包含四路PWM字段，因此尚不能记录遥测PWM0；四轮方向、油门线性、LB切档、RB松开停车及拔线停车仍必须架空验收。
+- 2026-08-28 按要求实现“触发深度同时立即停止转动”：`materials_approach.py`在连续对准成立的同一50 ms控制周期先发送网关`cancel`，随后等待启动编排器的停车请求；必须收到STM32连续3次左右轮速均不超过10 mm/s才原子写入`/tmp/ordinary_core_triggered_depth.vehicle_stopped`。`start_ordinary_core_triggered_depth.sh`在该确认出现前不暂停SEARCH、不向StereoNet放行任何深度帧，5 s未确认即退出并保持停车；固定时间不再作为停车证明。深度客户端产出`status=confirmed`及有效`z_m`后才发送一次正式距离动作。未修改YOLO模型、类别、阈值或视觉算法，也未修改STM32及低压保护。新增停车请求、连续零速、确认前禁止深度和确认深度后单次距离动作测试；材料模式46项中44项通过、2项既有预期失败，RDK全量88项中86项通过、2项既有预期失败，Python及Bash语法检查通过。尚未启动电机，需架空验证真实轮速回传与深度闸门时序。
+- 2026-08-28 用户提供原定版`ordinary_core_nearest_align_web.py`后，核对其包含`search/depth`双模式、NV12快速预处理、SEARCH目标锁定、推理暂停和外部深度结果接口；以逻辑内容不变、LF行尾恢复至`rdk_vision/materials_alignment/`与`rdk_vision/triggered_depth_runtime/`，并部署到RDK `/home/sunrise/gs132_web/`。RDK端SHA-256为`7613EF8D8637FDFBD2C82A058E98895E7CB6154BEF7F92BC90F3E4EB9EDC2CCE`，Python编译、启动参数检查和Bash语法通过。只启动临时纯视觉服务验证，`8086/alignment.json`实测`operation_mode=search,fast_nv12=true,fps=20.089,processing_ms=47.746`，网页HTTP 200；当时目标为右侧、`aligned=false`，未触发深度。`robot-mode@materials-approach.service`保持inactive，未发送任何车辆命令。视觉临时服务`rescue-triggered-depth-verify.service`保持运行供网页观察。
+- 2026-08-28 材料接近现场卡在`SEARCH_WAIT_TARGET_CLEAR`的根因已定位：视觉已连续对准并立即取消转动，但正式STM32仅发送`STATUS/DIAGNOSTICS`，没有实现协议规定的`0x84 ODOMETRY`，因此RDK不可能取得连续3次真实零轮速确认，5 s后按安全设计禁止深度触发。现已在正式链路加入50 ms ODOMETRY：左右字段分别取同侧前后轮速度幅值较大者，避免平均值掩盖单轮仍在转动；使用Mode128实测`9956 counts=2000 mm`换算有符号mm/s，角速度由板载IMU的mdps换算为ddeg/s。计算本身限为50 ms一次，不进入视觉线程。RDK兼容网关封装后的`stm32_message`和直接`odometry`类型。材料专项46项中44项通过、2项既有预期失败，STM32全部主机测试通过，并新增0x84载荷/周期断言；正式Keil构建因重装系统后ARMCC5许可证`R207(3): REGISTRY READ ERROR`失败，未生成新HEX，禁止刷旧HEX冒充修复版。实车尚未复验，车辆保持停止。
+- 2026-08-28 用户重新安装Keil后，正式ODOMETRY修复固件使用ARMCC5全量构建通过：`0 Error(s), 0 Warning(s)`，Program Size `Code=29156, RO-data=1128, RW-data=364, ZI-data=3652`。HEX路径`stm32_firmware/MDK-ARM/stm32_firmware/stm32_firmware.hex`，大小85265字节，SHA-256=`151A0BA48C19E59703C851BC21FA077F5781279DE6779683DE1B598BA306C805`。此前`R207(3)`仅为重装前的构建环境问题，现已解除。尚未上传或烧录，实车仍未复验。
+## 2026-08-28 SEARCH身份锁定到DEPTH及材料接近实车闭环
+
+- 触发式深度链路新增SEARCH目标锁定文件，记录物资名称、视觉帧序号和单调时钟；DEPTH只接受恰好一个与锁定模型类别相同的候选。无匹配、同名多目标、锁定过期或深度不稳定均拒绝输出距离。独立DEPTH模式仍保留原人工深度走廊；SEARCH和DEPTH两套原标定文件未合并，现场`vehicle_center_range_config.json` SHA-256仍为`cf9c1fccf1129073000b658eef1bf120e942c541cff61711f6ff91963538d696`。
+- 校正图HSV会变化，因此触发式DEPTH使用模型原始类别与SEARCH身份匹配；浅蓝危险色和危险模型类别仍在进入深度候选前排除。DEPTH检测阈值与SEARCH锁定阈值统一为0.12，但仍要求唯一同类目标及有效稳定深度。
+- 2026-08-28 23:11轮实测：SEARCH锁定`ordinary_green_cube`序号63；DEPTH检测类别和有效深度候选均只有`ordinary_green_cube`，`target_lock_matched=true`、匹配数1，单帧ROI有效深度点82，距离约0.696 m；三帧快照确认`range_m=0.75675`、`spread_m=0.07393`、`z_m=0.65600`。
+- 首次成功取得深度后，距离动作曾因RDK侧状态转发间隔超过1.0 s被诊断门控取消；STM32的400/500 ms通信和运动看门狗没有修改。RDK诊断状态容忍改为2.0 s后，2026-08-28 23:14轮完整通过：`searching -> planning -> settling -> measuring -> approaching -> complete`，定距离283 mm，约2 s后完成。
+- 完成后主动执行`sudo robot-mode stop`并停止视觉服务。只读遥测连续6帧左右轮速均为0 mm/s；STM32状态`state=5,status_flags=53,fault_code=0`，电池约11.357～11.366 V。
+- 前进滚动转向连续5 s无视觉进展时新增一次有界恢复：先取消并停车，再以同一车体转向方向倒车最多1.5 s，等待完整0.8 s换向停车时间后重新前进；第二次无进展或15 s总限时仍会故障停车。该分支主机测试通过，但本轮目标启动时接近中线，未触发倒车恢复，仍需空旷场地专项实车验收。
+- 主机回归：`rdk_control/tests` 99项通过、2项既有预期失败；`rdk_vision/tests` 7项全部通过；相关Python编译检查和Bash语法检查通过。未修改训练模型、STM32固件、低压、堵转、急停或下位机看门狗。
+
+## 2026-08-29 安全区短时漏检保持与左右分区补齐
+
+- 现场正样本静止采样40次：`stable` 21次、`candidate` 12次、`absent` 7次，安全区检测有效率82.5%、稳定率52.5%；有效帧置信度约0.252～0.391，相邻框IoU主要为0.90～0.99。说明框位置稳定，主要问题是置信度贴近0.25阈值造成间歇漏检。
+- 普通地面/墙面负样本连续40次全部为`absent`。本轮保留`SAFE_ZONE_SCORE=0.25`，未仅凭单一负样本降低模型阈值。
+- 稳定跟踪改为首次仍需连续3帧；稳定后允许最多5个推理帧漏检并输出`state=held`，第6个连续漏检帧立即清除。候选阶段漏检仍立即清零，不放宽首次确认。
+- `safe-zone.json`新增`observed_this_frame`、`held_during_dropout`、`missed_frames`和`allowed_missed_frames`。保持期间沿用最近稳定框、置信度以及左物资/右伤员分区，网页以橙色`SAFE ZONE HOLD n/5`明确提示，不把保持结果冒充当前帧检测。
+- 当前方向基线保持为：机器人从场地内朝向安全区时，左半区为物资区、右半区为伤员区，分界比例0.50。该分区仍只适用于正面视角，不等同于车辆已进入或允许投放。
+- 本机`rdk_vision/tests`共20项全部通过；两份视觉程序Python编译通过、内容哈希一致，两份启动脚本及部署脚本Git Bash语法检查通过。
+- 稳定性修复已部署到RDK，部署备份目录为`/home/sunrise/gs132_web/backups/safe_zone_stability_20260829_024542`。服务重启并完成模型加载后保持`active (running)`；部署过程中端口8086尚未就绪时出现的短时`curl: (7)`随后自行恢复，不代表最终部署失败。
+- 部署后安全区正样本连续40次采样全部为`stable`，且`observed_this_frame=true`、`held_during_dropout=false`、`missed_frames=0`、`material_zone_side=left`、`partition_state=stable`，本轮未出现漏检或依赖保持帧。
+- 旧矩形平分坐标数学连续性检查：完整安全区框为`(70,90)-(539,201)`，旧分界线`x=304`；左框为`(70,90)-(304,201)`，右框为`(304,90)-(539,201)`。该结果只能证明程序按检测框平分时无空隙或重叠，不能证明对应真实场地中线。
+- 随后的斜视实拍显示安全区为明显透视梯形，且YOLO水平矩形框包含区外地面；由此撤销此前“左右分区坐标实测通过”的判断。视觉接口改为故障安全：保留“从场内面向安全区左物资、右伤员”的方向配置，但在四角/真实隔板透视几何未经确认前固定`partition_state=geometry_unverified`、`partition_configured=false`，不再发布白色中线、左右投放框或`divider_x_px`。修复版离开安全区后的保持到清除行为和透视分区仍待实车复验。
+
+## 2026-08-29 正式gamepad与方框舵机实体按键合并（待刷写实车）
+
+- 正式STM32增加纯逻辑`box_servo_button_control`，只在已认证remote/gamepad且底盘四路PWM及左右目标均为0时生效。PB3启用PC0/JP307并回135°，PB4增加5°，PB5减少5°；临时窗口105～162°，动作速率10°/s。PC1/JP308云台不受实体按键影响。
+- PB4+PB5原始低电平组合在当前主循环立即关闭PC0；车辆收到非零运动目标、退出遥控状态、链路失联、故障或急停也关闭PC0。关闭后即使重新停车仍须再次按PB3才会启用。自主模式保留PB3启动、PB4红方、PB5蓝方，不改变比赛启动握手。
+- 新增纯逻辑限位/门控测试及`robot_app`按键映射集成断言；STM32全部主机测试通过。Keil ARMCC5全量构建`0 Error(s), 0 Warning(s)`，Program Size `Code=29428, RO-data=1128, RW-data=364, ZI-data=3652`；HEX大小86030字节，SHA-256=`EBD870D2EB7BED820A70578205F011D08478759A4B709535A1F48C5A2D51A21B`。
+- [ ] 上传前RDK的`192.168.1.204:22`在SSH密钥交换前主动关闭连接；ping正常但新HEX尚未上传或烧录。因此车上仍是旧正式固件，不能把本次合并记为实车通过。恢复SSH后必须重新核对RDK端HEX哈希、OpenOCD `Verified OK`、静止PWM0，再分别验证PB3/PB4/PB5、双键关闭、RB+扳机运动时自动关闭和松RB停车。
+- 2026-08-29晚间已烧录并核对并行动作版HEX，SHA-256=`8535F368B6896017EF60A64126E30C669E53B1043F551B59C228A0123F7BC188`，OpenOCD显示`Verified OK`。gamepad改为A回135°、十字键上下每次5°并允许行驶中动作；用户确认接回此前漏插的舵机线后舵机已正常响应。ST-Link现场快照同时确认PC0通道启用、130°目标对应1463 µs且TIM6运行。gamepad速度随后恢复前进3000 mm/s、倒退800 mm/s配置；默认低半档为1500/400 mm/s，LB切高半档。直线行驶“卡顿”尚未形成关闭问题的实车通过结论，后续若复现需继续记录轮速、PWM与带载电压。
+
+## 2026-08-30 Type-C链路下底盘间歇停车定位
+
+- 新控制板烧录USB CDC固件后可在RDK枚举为`0483:5740 STM32 Virtual COM Port`和`/dev/ttyACM0`；12 V稳压电源、300 mm/s架空测试仍出现间歇停车。USB网关统计持续有效帧且`invalid_frames=0`，因此不能继续把现象归因于UART4或电脑传输。
+- 复核代码确认协议`stm_state=7`只是整车通用故障锁止态，不等同于`ChassisState`枚举值7；此前仅凭该数字判断M3堵转不成立。正式应用现于急停覆盖底盘状态前锁存原始原因，并按协议上报`0x0020`～`0x0023`对应M1～M4堵转/编码器进度不足，低压、链路、IMU和既有安全停车逻辑不变。
+- 用户保持控制板端接线不动，在车轮端将M3左前与M1左后的电机/编码器连接互换。互换后300 mm/s、2 s测试一轮通过；300 mm/s、5 s确认轮再次停车并返回`fault_code=0x0020`。恢复原接线并复位后再次以300 mm/s运行5 s，仍返回`0x0020`。由于两轮测试始终经过同一套控制板M1端口及板到车轮的M1线束，不能据此认定故障跟随原M3物理总成；现有证据把范围收窄到逻辑M1链，包括M1板端至车轮端动力/编码器线束与插头、PB14/PB15编码器输入及M1软件计数路径。更换控制板、Type-C链路和12 V稳压电源后现象不变，TB6612芯片本体和RDK通信不是首要嫌疑。下一步应先断电逐段测M1线束连续性并晃动线束复测，再增加M1原始计数、方向和非法跳变遥测区分无脉冲、反向脉冲和动力停转。
+- Keil ARMCC5构建`0 Error(s), 0 Warning(s)`，Program Size `Code=39960, RO-data=1128, RW-data=616, ZI-data=11184`；STM32全部主机测试通过，并为USB CDC发送路径补齐测试替身。诊断HEX SHA-256为`9AD77664A9E377947437C89F34E48FB89EA9C6A149AE80F14D1BB89D1BF78A8C`；RDK端哈希一致，OpenOCD烧录显示`Verified OK`。诊断失败轮原始日志为RDK `/home/sunrise/imu_bump_test_20260830_042612.jsonl`；车辆已由测试脚本请求零速并保持故障锁止，复测前必须复位STM32且继续架空。
+- 最终定位到CubeMX配置缺口：PB14/PB15虽已配置为双边沿EXTI，但`.ioc`未启用`EXTI15_10_IRQn`，生成的`gpio.c`未开启对应NVIC，`stm32f4xx_it.c`也没有处理ENC1_A/ENC1_B的`EXTI15_10_IRQHandler`。因此逻辑M1电机实际转动时`encoder_count[0]`没有中断更新，约1.2 s后稳定触发`0x0020`；该共同软件缺陷能解释更换两块同配置控制板、互换不同物理电机后故障仍固定在逻辑M1。
+- 已在`.ioc`和生成代码中补齐EXTI15_10优先级6、中断使能及PB14/PB15 HAL分发。ARMCC5全量重建`0 Error(s), 0 Warning(s)`，Program Size `Code=39996, RO-data=1128, RW-data=616, ZI-data=11184`；链接映射确认`EXTI15_10_IRQHandler`位于中断向量，全部STM32主机测试通过。修复HEX SHA-256=`82285A9F459E6CD52FF82E55D1A933DFBFD20F15D43AE7C56DBF395DDD41A487`，RDK端哈希一致，OpenOCD显示`Verified OK`。
+- Type-C架空验证：300 mm/s运行3 s完整通过；随后STM32与USB网关同步干净重启，600 mm/s运行10 s完整通过，运动样本205、序列丢失0、无`0x0020`且无运行许可丢失，日志为`/home/sunrise/imu_bump_test_20260830_081004.jsonl`。中间一次仅重启网关、未同步复位STM32的600 mm/s尝试在0.11 s退出并由测试程序主动急停，不能作为持续通信故障样本。车辆目前仍按架空测试管理；落地前必须由现场人员确认四轮离地短测无肉眼停转，并恢复接线位置M1左后、M2右后、M3左前、M4右前。
+
+## 2026-08-30 Type-C间歇停车根因修复
+
+- 通过STM32内部计数器和RDK网关实际发送时间对齐定位：纯静止15 s内USB CDC回调最大正常间隔约56 ms、有效帧全部收到，但旧固件仍偶发累计心跳超时。根因是`RdkV1Link_Task()`在解析帧前保存`HAL_GetTick()`，`HandleHeartbeat()`在解析过程中再次取时间；若恰好跨越1 ms，旧时间减新时间发生`uint32_t`下溢，被误判为超过400 ms，触发死手停车。该问题与电机、IMU、TB6612和线束无关。
+- 修复`stm32_firmware/Core/Src/rdk_v1_link.c`：解析接收环后重新获取当前tick，再执行心跳/运动看门狗判断；保留400 ms心跳、200/500 ms运动超时和所有故障停车。新增1 ms跨界回归测试；USB CDC回调诊断保留，用于后续现场追踪。RDK网关同时保留实际写入耗时、主循环间隔和`tcdrain`心跳下发统计。
+- 修复版主机测试全部通过；Keil ARMCC5全量构建`0 Error(s), 0 Warning(s)`，Program Size `Code=39880, RO-data=1128, RW-data=664, ZI-data=11184`，HEX SHA-256=`89AEDC20D32480BB05D6653BA273B619A467F56ACD7EB4CA60F2FC6BE382EE42`；RDK端哈希一致，OpenOCD显示`Verified OK`。
+- 修复版Type-C静止15 s验证：`heartbeat_timeout=0`、`motion_timeout=0`、USB回调连续，RDK最大心跳间隔约57 ms。随后架空600 mm/s、10 s完整通过，运动样本205、`motion_sequence_gaps=0`、无运行许可丢失；STM32计数器`heartbeat_timeout=0`、`motion_timeout=0`、`rx_overflow=0`、`uart_error=0`，RDK日志为`/home/sunrise/imu_bump_test_20260830_102606.jsonl`。收尾的1次零速命令属于正常停车，非中途卡顿。
+- 随后编译同一时间戳修复的UART4版本做物理链路A/B：Keil构建0错误、0警告，HEX SHA-256=`A3B7279E80CCB5F6D242C6E5E9C39EF6A37FB05F8F426D83A2C5F1A6B485A4A3`。启动`/dev/ttyS1`网关后发送计数持续增加但`rx_bytes=0`、无STM32回传帧，说明当前UART4 TX/RX物理线未接通，不能把该轮当作UART性能结论。已恢复上述USB修复版并确认`/dev/ttyACM0`双向帧正常。
+- 用户接回UART4 TX/RX/GND后重新验证：烧录同一时间戳修复的UART版，网关收到有效回传帧；架空600 mm/s、10 s完整通过，运动样本206、`motion_sequence_gaps=0`。STM32计数器`valid_frames=1580`、`invalid_frames=0`、`rx_overflow=0`、`uart_error=0`、`heartbeat_timeout=0`、`motion_timeout=0`；RDK日志为`/home/sunrise/imu_bump_test_20260830_104446.jsonl`。当前运行链路为UART4 `/dev/ttyS1`，Type-C网关已停止。
+
+## 2026-08-30 USB CDC正式链路冻结与部署
+
+- 用户决定后续正式运行改用控制板USBC500 USB CDC，UART4仅在必要时作为显式回退。STM32正式构建将`RDK_V1_USE_USB_CDC`固定为1，USB与UART不得同时向V1接收环写入；RDK网关默认设备改为`/dev/ttyACM0`，systemd正式服务绑定稳定别名`/dev/serial/by-id/usb-STMicroelectronics_STM32_Virtual_ComPort_3459386D3335-if00`，锁文件改为传输无关的`control-link.lock`。
+- 本地STM32全部主机测试通过；RDK控制测试99项通过（其中2项为既有预期失败），新增默认USB设备回归断言。Keil ARMCC5正式构建`0 Error(s), 0 Warning(s)`，Program Size `Code=39880, RO-data=1128, RW-data=664, ZI-data=11184`，HEX SHA-256=`89AEDC20D32480BB05D6653BA273B619A467F56ACD7EB4CA60F2FC6BE382EE42`，与此前已完成600 mm/s、10 s验证的USB修复版一致。
+- 已通过RDK上的ST-Link/OpenOCD烧录`/home/sunrise/stm32_usb_formal_20260830.hex`，输出`Verified OK`；正式`robot-gateway.service`已部署并设为开机启动，进程命令行使用上述USB by-id路径。`/dev/ttyACM0`仅由网关PID占用，服务`active`、`NRestarts=0`，静止链路有效帧持续增加、`invalid_frames=0`、最大写入约0.4 ms、最大心跳间隔约75 ms。
+- 部署后的600 mm/s验证在约2.9 s时由STM32以`0x0021`（M2右后堵转/编码器异常）安全停车；用户随后确认车辆当时撞到障碍物。原始日志为`/home/sunrise/imu_bump_test_20260830_165556.jsonl`，网关在故障前后持续双向通信、无非法帧且服务无重启，因此该轮是碰撞触发堵转保护的正确行为，不是USB通信失败。测试脚本已请求零速并关闭两路舵机；清除障碍、复位STM32并重新架空前不得继续运动。
+- 清除障碍后通过ST-Link干净复位STM32并重启正式USB服务，同参数600 mm/s、10 s验证完整通过：运动样本204、`motion_sequence_gaps=0`，基线/后测序号缺口均为0，后测静止积分漂移约0.0319°；原始日志为`/home/sunrise/imu_bump_test_20260830_165747.jsonl`，汇总为同名`.summary.json`。收尾确认`robot-gateway.service active/running`、`NRestarts=0`，`/dev/ttyACM0`仅由网关PID 5338占用，正式USB CDC部署与运动链路验收通过。

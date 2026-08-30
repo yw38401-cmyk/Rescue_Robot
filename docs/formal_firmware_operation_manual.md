@@ -8,20 +8,20 @@
 
 - 65 mm轮径、四轮前馈、速度PI、S曲线、距离、转向及安全限值只保存在STM32。
 - Windows和RDK只发送速度、距离、停止等语义命令，不发送裸PWM，不复制底盘参数。
-- `rdk_control/robot_gateway.py`是`/dev/ttyS1`唯一所有者；遥控和后续手柄模式只是互斥网关客户端。
-- 当前电脑遥控包络：直行前进0～3000 mm/s，倒车固定使用实测300 mm/s；W/S+A/D固定使用Mode116/117/120实测60°/s滚动转向，内/外轮基线6/66 counts/20 ms、PWM上限1049；禁止原地转。
+- `rdk_control/robot_gateway.py`是正式USB CDC设备`/dev/ttyACM0`唯一所有者；遥控和后续手柄模式只是互斥网关客户端，UART4仅作明确启用的回退链路。
+- 当前电脑遥控包络：直行前进0～3000 mm/s；倒车使用独立滑条，默认300、最高800 mm/s；滚动转向5～60°/s可调。A/D单按按前进滑条速度向前转向，W/S+A/D分别为前进/倒车转向；STM32按`v/omega`和冻结锚点动态推导内外轮目标，60°/s只作为实测上限。禁止原地转。
 
 ## 2. 当前安全门状态
 
-V1握手、CRC、通信/运动看门狗、紧急停止、IMU新鲜度、堵转和IWDG已经接入。remote模式采用500 ms运动死手和400 ms心跳死手，超时立即停车但不永久锁止；自主模式仍按200/400 ms严格锁止。控制板手册明确PC3为100 kΩ/10 kΩ分压；受整车结构限制无法装车同步使用万用表，本版采用名义11:1参数，并以原始ADC直接保护：
+V1握手、CRC、通信/运动看门狗、紧急停止、IMU新鲜度、堵转和IWDG已经接入。remote模式采用500 ms运动死手和400 ms心跳死手，超时立即停车但不永久锁止；自主模式仍按200/400 ms严格锁止。PC3在2026-08-27使用整车主电源入口可调电源完成10.85～12.60 V静态标定，等效分压倍率为10.950:1，并以原始ADC直接保护：
 
 ```c
 #define BATTERY_MONITOR_CALIBRATED          1U
-#define BATTERY_MONITOR_LOW_THRESHOLD_RAW 1218U
+#define BATTERY_MONITOR_LOW_THRESHOLD_RAW 1190U
 #define BATTERY_MONITOR_MAX_PLAUSIBLE_RAW 1800U
 ```
 
-低于1218连续500 ms锁止（名义约10.8 V），高于1800视为3S采样链路异常并锁止。UI的`battery`只作近似诊断；旧实车日志`raw=1314～1320`约11.65 V，位于允许区间。该方案满足粗略低压保护，不等同精密电压标定。
+低于1190连续500 ms锁止（实测对应3S 10.50 V，单节3.50 V），高于1800视为3S采样链路异常并锁止。低压监视每次上电即运行，锁存后停车并让PA10持续长鸣，不依赖RDK、按钮或运动许可。UI的`battery`使用10.950:1静态换算；电源面板值未经外部万用表复核，带载压降仍须实车验收。
 
 ## 3. Windows构建与核验
 
@@ -43,8 +43,8 @@ Get-FileHash `
 本次产物：
 
 - Keil：`0 Error(s), 0 Warning(s)`
-- 大小：Code 26828、RO 1128、RW 324、ZI 3596
-- SHA-256：`5B8149233580B51B8834138F482E91D099A6633A2D66BCC0B76AE6A7AB6DA67C`
+- 大小：Code 28800、RO 1128、RW 340、ZI 3652
+- SHA-256：`3267DEEB5AB830C353FBCC1CB7BA92430524106B8F28E96D87FD9CF0F93BA21E`
 
 ## 4. 上传HEX和统一网关
 
@@ -85,6 +85,10 @@ sudo sh -c 'umask 077; printf "%s\n" "RESCUE_REMOTE_TOKEN=请替换为至少8位
 
 先架空四轮并断开舵机BEC：
 
+当前包含两路舵机标定执行层的正式HEX SHA-256必须为：
+
+`3267DEEB5AB830C353FBCC1CB7BA92430524106B8F28E96D87FD9CF0F93BA21E`
+
 ```bash
 sha256sum /home/sunrise/rescue_robot_formal_65mm_v1.hex
 
@@ -106,11 +110,11 @@ sudo systemctl enable --now robot-gateway.service
 sudo robot-mode remote
 
 systemctl status robot-gateway.service robot-mode@remote.service --no-pager -l
-fuser -v /dev/ttyS1
+fuser -v /dev/ttyACM0
 ss -ltnp | grep ':8765'
 ```
 
-验收条件：`/dev/ttyS1`只能由`robot_gateway.py`占用，`8765`由遥控模式监听。
+验收条件：`/dev/ttyACM0`只能由`robot_gateway.py`占用，`8765`由遥控模式监听。
 
 Windows：
 
@@ -137,7 +141,7 @@ powershell -ExecutionPolicy Bypass -File `
 
 1. 启动网关和UI，三个实体按钮均不操作，确认持续收到正式V1遥测。
 2. 记录`battery`和`raw`；当前已知正常参考为`raw=1314～1320`。
-3. `raw<=1218`持续500 ms应进入低压锁止；`raw>1800`应立即作为采样故障锁止。
+3. `raw<1190`持续500 ms应进入低压锁止；`raw=1190`不得锁止；`raw>1800`应立即作为采样故障锁止。
 4. 若正常电池仍显示`battery=0`，说明烧录的不是本页哈希对应的当前HEX。
 5. 将来若结构允许同步测量，只修正近似显示倍率，不得放宽原始欠压门限而不做负载验证。
 
@@ -152,6 +156,16 @@ powershell -ExecutionPolicy Bypass -File `
 7. 急停后普通命令不得恢复，必须排故并复位STM32。
 
 架空全部通过后，才允许落地从80 mm/s短直线开始；电脑遥控不能替代实车方向、停车距离和打滑验收。
+
+## 9. 两路舵机首次使能
+
+1. 四轮架空，两个舵机都脱开机构连杆；舵机使用匹配铭牌的限流BEC并与STM32共地，禁止直连满电3S。
+2. 执行`sudo robot-mode servo-test`并打开同一UI；确认`state=5`。该模式在RDK端拒绝所有非零底盘命令。
+3. 勾选舵机台架确认框，最大速率先设1°/s；单独向PC0发送135°，观察稳定后立即点“关闭两路舵机脉冲”。
+4. PC1重复135°测试；确认无异响、堵转、过流和异常温升后，才分别做130°和140°小步测试。
+5. 当前105～162°只是脱杆标定包络。连杆接回前必须记录两路实际方向、安全最小/最大角、BEC峰值电流和5分钟温升。
+
+异常时先点“关闭两路舵机脉冲”并切断舵机BEC；若底盘同时异常，再点UI紧急停止或切断整车总电源。
 
 ## 9. 安全停止
 
