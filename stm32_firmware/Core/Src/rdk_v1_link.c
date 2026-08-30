@@ -3,10 +3,20 @@
 #include <string.h>
 
 #include "usart.h"
+#include "usbd_cdc_if.h"
+
+/* Formal control link: use the board's USBC500 USB CDC port.  UART4 remains
+ * initialized as a wiring-compatible fallback, but it must not feed the V1
+ * receive ring while USB CDC is selected. */
+#define RDK_V1_USE_USB_CDC 1U
 
 #define FRAME_SIZE                 16U
 #define PAYLOAD_SIZE                8U
-#define RX_RING_SIZE              128U
+/* 运动期间每20 ms一帧、心跳每50 ms一帧；扩大环形缓冲，避免主循环
+ * 被一次I2C访问或其他任务短暂占用时丢失连续心跳。 */
+#define RX_RING_SIZE              512U
+#define ACTUATOR_QUEUE_SIZE         4U
+#define TX_ODOMETRY_PERIOD_MS      50U
 #define TX_STATUS_PERIOD_MS       100U
 #define TX_HANDSHAKE_PERIOD_MS    100U
 
@@ -18,13 +28,16 @@
 #define MSG_TEAM_CONFIRM           0x02U
 #define MSG_START_ACK              0x03U
 #define MSG_VELOCITY               0x10U
+#define MSG_ACTUATOR               0x11U
 #define MSG_DISTANCE               0x13U
 #define MSG_ESTOP                  0x1FU
 #define MSG_STATUS                 0x81U
 #define MSG_TEAM_SELECTED          0x82U
 #define MSG_START_REQUEST          0x83U
+#define MSG_ODOMETRY               0x84U
 #define MSG_FAULT_EVENT            0x85U
 #define MSG_DIAGNOSTICS            0x86U
+#define MSG_CONTROL_DEBUG          0x87U
 
 #define RDK_STATE_READY             1U
 #define RDK_STATE_RUNNING           2U
@@ -33,11 +46,19 @@
 volatile uint32_t g_rdk_v1_valid_frame_count;
 volatile uint32_t g_rdk_v1_invalid_frame_count;
 volatile uint32_t g_rdk_v1_rx_overflow_count;
+volatile uint32_t g_rdk_v1_uart_error_count;
+volatile uint32_t g_rdk_v1_heartbeat_timeout_count;
+volatile uint32_t g_rdk_v1_motion_timeout_count;
+volatile uint32_t g_rdk_v1_remote_exit_heartbeat_count;
+volatile uint32_t g_rdk_v1_zero_velocity_rx_count;
+volatile uint32_t g_rdk_v1_nonzero_velocity_rx_count;
 
 static volatile uint8_t rx_ring[RX_RING_SIZE];
 static volatile uint16_t rx_write;
 static volatile uint16_t rx_read;
+#if !RDK_V1_USE_USB_CDC
 static uint8_t rx_byte;
+#endif
 static uint8_t candidate[FRAME_SIZE];
 static uint8_t candidate_length;
 
@@ -45,14 +66,20 @@ static uint8_t tx_frame[FRAME_SIZE];
 static volatile bool tx_busy;
 static volatile RdkV1Fault deferred_uart_fault;
 static uint8_t tx_sequence;
+static uint32_t last_odometry_tx_ms;
 static uint32_t last_status_tx_ms;
 static uint32_t last_handshake_tx_ms;
 static uint32_t last_diagnostics_tx_ms;
+static uint32_t last_control_debug_tx_ms;
 static bool fault_event_pending;
 
 static RdkV1LocalStatus local_status;
+static RdkV1Odometry local_odometry;
 static RdkV1MotionCommand pending_command;
 static bool command_pending;
+static RdkV1ActuatorCommand actuator_queue[ACTUATOR_QUEUE_SIZE];
+static uint8_t actuator_queue_write;
+static uint8_t actuator_queue_read;
 static bool motion_armed;
 static bool heartbeat_seen;
 static bool heartbeat_ready;
@@ -175,6 +202,10 @@ static void HandleHeartbeat(const uint8_t *payload, uint32_t now)
       (rdk_state == RDK_STATE_RUNNING) ||
       (rdk_state == RDK_STATE_REMOTE_CONTROL);
   remote_control_ready = (rdk_state == RDK_STATE_REMOTE_CONTROL);
+  if (previous_remote_control_ready && !remote_control_ready)
+  {
+    ++g_rdk_v1_remote_exit_heartbeat_count;
+  }
   last_heartbeat_ms = now;
 }
 
@@ -239,7 +270,7 @@ static void HandleVelocity(const uint8_t *payload, uint32_t now)
   bool zero_command = (linear == 0) && (angular == 0);
   bool valid = (payload[4] == 0U) && (payload[5] == 0U) &&
       ReservedIsZero(payload, 6U, 7U) &&
-      (linear >= -300) && (linear <= 3000) &&
+      (linear >= -800) && (linear <= 3000) &&
       (angular >= -600) && (angular <= 600) &&
       !((linear == 0) && (angular != 0));
   if (!valid || (!motion_armed && !zero_command))
@@ -261,6 +292,14 @@ static void HandleVelocity(const uint8_t *payload, uint32_t now)
   command.kind = RDK_V1_MOTION_VELOCITY;
   command.linear_mm_s = linear;
   command.angular_ddeg_s = angular;
+  if (zero_command)
+  {
+    ++g_rdk_v1_zero_velocity_rx_count;
+  }
+  else
+  {
+    ++g_rdk_v1_nonzero_velocity_rx_count;
+  }
   AcceptMotion(&command, now);
 }
 
@@ -303,6 +342,44 @@ static void HandleDistance(const uint8_t *payload, uint32_t now)
   AcceptMotion(&command, now);
 }
 
+static void HandleActuator(const uint8_t *payload)
+{
+  RdkV1ActuatorCommand command;
+  uint8_t actuator_id = payload[0];
+  uint8_t control_mode = payload[1];
+  int16_t target_ddeg = ReadI16(&payload[2]);
+  uint16_t rate_ddeg_s = ReadU16(&payload[4]);
+  bool identifier_valid = (actuator_id == 1U) || (actuator_id == 2U);
+  bool disable_valid = (control_mode == 0U) &&
+      (target_ddeg == 0) && (rate_ddeg_s == 0U);
+  bool angle_valid = motion_armed && (control_mode == 1U) &&
+      (target_ddeg >= 1050) && (target_ddeg <= 1620) &&
+      (rate_ddeg_s >= 10U) && (rate_ddeg_s <= 600U);
+  bool valid = identifier_valid && (payload[6] == 0U) &&
+      (payload[7] == 0U) && (disable_valid || angle_valid);
+
+  if (!valid)
+  {
+    ++g_rdk_v1_invalid_frame_count;
+    return;
+  }
+  command.actuator_id = actuator_id;
+  command.control_mode = control_mode;
+  command.target_ddeg = target_ddeg;
+  command.maximum_rate_ddeg_s = rate_ddeg_s;
+  {
+    uint8_t next_write = (uint8_t)((actuator_queue_write + 1U) %
+                                    ACTUATOR_QUEUE_SIZE);
+    if (next_write == actuator_queue_read)
+    {
+      ++g_rdk_v1_invalid_frame_count;
+      return;
+    }
+    actuator_queue[actuator_queue_write] = command;
+    actuator_queue_write = next_write;
+  }
+}
+
 static void HandleFrame(const uint8_t *frame)
 {
   const uint8_t *payload = &frame[6];
@@ -315,6 +392,7 @@ static void HandleFrame(const uint8_t *frame)
     case MSG_TEAM_CONFIRM: HandleTeamConfirm(payload); break;
     case MSG_START_ACK: HandleStartAck(payload); break;
     case MSG_VELOCITY: HandleVelocity(payload, now); break;
+    case MSG_ACTUATOR: HandleActuator(payload); break;
     case MSG_DISTANCE: HandleDistance(payload, now); break;
     case MSG_ESTOP:
       if (ReservedIsZero(payload, 4U, 7U))
@@ -401,11 +479,19 @@ static bool StartTransmit(uint8_t message_id, const uint8_t *payload)
   crc = Crc16(tx_frame, 14U);
   WriteU16(&tx_frame[14], crc);
   tx_busy = true;
+#if RDK_V1_USE_USB_CDC
+  if (CDC_Transmit_FS(tx_frame, FRAME_SIZE) != USBD_OK)
+  {
+    tx_busy = false;
+    return false;
+  }
+#else
   if (HAL_UART_Transmit_IT(&huart4, tx_frame, FRAME_SIZE) != HAL_OK)
   {
     tx_busy = false;
     return false;
   }
+#endif
   return true;
 }
 
@@ -441,6 +527,18 @@ static void TransmitDueFrame(uint32_t now)
       return;
     }
   }
+  if ((uint32_t)(now - last_control_debug_tx_ms) >= 100U)
+  {
+    WriteU16(payload, (uint16_t)local_status.left_target_x100);
+    WriteU16(&payload[2], (uint16_t)local_status.right_target_x100);
+    WriteU16(&payload[4], local_status.left_pwm);
+    WriteU16(&payload[6], local_status.right_pwm);
+    if (StartTransmit(MSG_CONTROL_DEBUG, payload))
+    {
+      last_control_debug_tx_ms = now;
+    }
+    return;
+  }
   if ((uint32_t)(now - last_status_tx_ms) >= TX_STATUS_PERIOD_MS)
   {
     payload[0] = local_status.stm_state;
@@ -451,11 +549,31 @@ static void TransmitDueFrame(uint32_t now)
     if (StartTransmit(MSG_STATUS, payload)) { last_status_tx_ms = now; }
     return;
   }
+  if ((uint32_t)(now - last_odometry_tx_ms) >= TX_ODOMETRY_PERIOD_MS)
+  {
+    WriteU16(payload, (uint16_t)local_odometry.left_speed_mm_s);
+    WriteU16(&payload[2], (uint16_t)local_odometry.right_speed_mm_s);
+    WriteU16(&payload[4], (uint16_t)local_odometry.yaw_rate_ddeg_s);
+    WriteU16(&payload[6], local_odometry.sample_sequence);
+    if (StartTransmit(MSG_ODOMETRY, payload))
+    {
+      last_odometry_tx_ms = now;
+    }
+    return;
+  }
   if ((uint32_t)(now - last_diagnostics_tx_ms) >= 500U)
   {
+    uint32_t heartbeat_age_ms = heartbeat_seen ?
+        (uint32_t)(now - last_heartbeat_ms) : 0xFFFFU;
+    uint16_t heartbeat_age_10ms = (heartbeat_age_ms >= 655350U) ?
+        0xFFFFU : (uint16_t)(heartbeat_age_ms / 10U);
     WriteU16(payload, local_status.battery_adc_raw);
     payload[2] = local_status.battery_state;
     payload[3] = local_status.battery_calibrated ? 1U : 0U;
+    /* 诊断窗口直接报告心跳年龄，单位10 ms，便于定位远程死手。 */
+    WriteU16(&payload[4], heartbeat_age_10ms);
+    payload[6] = remote_control_ready ? 1U : 0U;
+    payload[7] = heartbeat_seen ? 1U : 0U;
     if (StartTransmit(MSG_DIAGNOSTICS, payload))
     {
       last_diagnostics_tx_ms = now;
@@ -468,13 +586,17 @@ bool RdkV1Link_Init(void)
   uint32_t uid_mix;
   memset((void *)rx_ring, 0, sizeof(rx_ring));
   memset(&local_status, 0, sizeof(local_status));
+  memset(&local_odometry, 0, sizeof(local_odometry));
   memset(&pending_command, 0, sizeof(pending_command));
+  memset(actuator_queue, 0, sizeof(actuator_queue));
   rx_write = 0U;
   rx_read = 0U;
   candidate_length = 0U;
   tx_busy = false;
   tx_sequence = 0U;
   command_pending = false;
+  actuator_queue_write = 0U;
+  actuator_queue_read = 0U;
   motion_armed = false;
   heartbeat_seen = false;
   heartbeat_ready = false;
@@ -489,13 +611,28 @@ bool RdkV1Link_Init(void)
   g_rdk_v1_valid_frame_count = 0U;
   g_rdk_v1_invalid_frame_count = 0U;
   g_rdk_v1_rx_overflow_count = 0U;
+  g_rdk_v1_uart_error_count = 0U;
+  g_rdk_v1_heartbeat_timeout_count = 0U;
+  g_rdk_v1_motion_timeout_count = 0U;
+  g_rdk_v1_remote_exit_heartbeat_count = 0U;
+  g_rdk_v1_zero_velocity_rx_count = 0U;
+  g_rdk_v1_nonzero_velocity_rx_count = 0U;
   last_status_tx_ms = HAL_GetTick();
+  last_odometry_tx_ms = HAL_GetTick();
   last_handshake_tx_ms = HAL_GetTick();
   last_diagnostics_tx_ms = HAL_GetTick();
   uid_mix = HAL_GetUIDw0() ^ HAL_GetUIDw1() ^ HAL_GetUIDw2() ^ HAL_GetTick();
   stm_boot_id = (uint16_t)(uid_mix ^ (uid_mix >> 16));
   if (stm_boot_id == 0U) { stm_boot_id = 1U; }
+#if RDK_V1_USE_USB_CDC
+  /*
+   * 正式USB CDC链路只能有一个接收生产者。UART4仍由CubeMX初始化，便于
+   * 必要时回退，但不得同时把UART字节写入USB正在使用的协议环形缓冲。
+   */
+  return true;
+#else
   return HAL_UART_Receive_IT(&huart4, &rx_byte, 1U) == HAL_OK;
+#endif
 }
 
 void RdkV1Link_Task(void)
@@ -507,6 +644,12 @@ void RdkV1Link_Task(void)
     rx_read = (uint16_t)((rx_read + 1U) % RX_RING_SIZE);
     FeedParser(byte);
   }
+  /*
+   * FeedParser()处理心跳/运动帧时会读取HAL_GetTick()并更新最后接收时刻。
+   * 必须在解析后刷新now；否则解析恰好跨越1 ms时，旧now减去更新后的
+   * 时间戳会发生uint32_t下溢，被误判为持续约49天的通信超时。
+   */
+  now = HAL_GetTick();
   if (deferred_uart_fault != RDK_V1_FAULT_NONE)
   {
     RdkV1Fault fault = deferred_uart_fault;
@@ -516,6 +659,7 @@ void RdkV1Link_Task(void)
   if (heartbeat_seen &&
       ((uint32_t)(now - last_heartbeat_ms) > RDK_V1_HEARTBEAT_TIMEOUT_MS))
   {
+    ++g_rdk_v1_heartbeat_timeout_count;
     bool timed_out_remote_control = remote_control_ready;
     heartbeat_ready = false;
     remote_control_ready = false;
@@ -540,6 +684,7 @@ void RdkV1Link_Task(void)
         RDK_V1_REMOTE_MOTION_TIMEOUT_MS : RDK_V1_MOTION_TIMEOUT_MS;
     if ((uint32_t)(now - last_motion_ms) > motion_timeout_ms)
     {
+      ++g_rdk_v1_motion_timeout_count;
       if (remote_control_ready)
       {
         RequestRemoteDeadmanStop(now);
@@ -579,6 +724,12 @@ void RdkV1Link_SetLocalStatus(const RdkV1LocalStatus *status)
   local_status = *status;
 }
 
+void RdkV1Link_SetOdometry(const RdkV1Odometry *odometry)
+{
+  if (odometry == NULL) { return; }
+  local_odometry = *odometry;
+}
+
 bool RdkV1Link_IsHeartbeatReady(void) { return heartbeat_ready; }
 
 bool RdkV1Link_IsRemoteControlReady(void)
@@ -608,11 +759,26 @@ bool RdkV1Link_GetMotionCommand(RdkV1MotionCommand *command)
   return true;
 }
 
+bool RdkV1Link_GetActuatorCommand(RdkV1ActuatorCommand *command)
+{
+  if ((command == NULL) || (actuator_queue_read == actuator_queue_write))
+  {
+    return false;
+  }
+  *command = actuator_queue[actuator_queue_read];
+  actuator_queue_read = (uint8_t)((actuator_queue_read + 1U) %
+                                  ACTUATOR_QUEUE_SIZE);
+  return true;
+}
+
 RdkV1Fault RdkV1Link_GetFault(void) { return link_fault; }
 uint16_t RdkV1Link_GetRdkBootId(void) { return rdk_boot_id; }
 
 void RdkV1Link_OnRxComplete(UART_HandleTypeDef *uart)
 {
+#if RDK_V1_USE_USB_CDC
+  (void)uart;
+#else
   uint16_t next;
   if ((uart == NULL) || (uart->Instance != UART4)) { return; }
   next = (uint16_t)((rx_write + 1U) % RX_RING_SIZE);
@@ -630,19 +796,51 @@ void RdkV1Link_OnRxComplete(UART_HandleTypeDef *uart)
   {
     if (motion_armed) { deferred_uart_fault = RDK_V1_FAULT_UART; }
   }
+#endif
 }
 
 void RdkV1Link_OnTxComplete(UART_HandleTypeDef *uart)
 {
+#if RDK_V1_USE_USB_CDC
+  (void)uart;
+#else
   if ((uart != NULL) && (uart->Instance == UART4)) { tx_busy = false; }
+#endif
 }
 
 void RdkV1Link_OnUartError(UART_HandleTypeDef *uart)
 {
+#if RDK_V1_USE_USB_CDC
+  (void)uart;
+#else
   if ((uart == NULL) || (uart->Instance != UART4)) { return; }
+  ++g_rdk_v1_uart_error_count;
   candidate_length = 0U;
   if (motion_armed) { deferred_uart_fault = RDK_V1_FAULT_UART; }
   (void)HAL_UART_Receive_IT(&huart4, &rx_byte, 1U);
+#endif
+}
+
+void RdkV1Link_OnUsbRxBytes(const uint8_t *bytes, uint32_t length)
+{
+  uint32_t index;
+  for (index = 0U; index < length; ++index)
+  {
+    uint16_t next_write = (uint16_t)((rx_write + 1U) % RX_RING_SIZE);
+    if (next_write == rx_read)
+    {
+      ++g_rdk_v1_rx_overflow_count;
+      LatchFault(RDK_V1_FAULT_RX_OVERFLOW);
+      break;
+    }
+    rx_ring[rx_write] = bytes[index];
+    rx_write = next_write;
+  }
+}
+
+void RdkV1Link_OnUsbTxComplete(void)
+{
+  tx_busy = false;
 }
 
 void RdkV1Link_TestInjectByte(uint8_t byte)

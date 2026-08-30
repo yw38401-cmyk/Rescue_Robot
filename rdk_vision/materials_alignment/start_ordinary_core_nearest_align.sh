@@ -12,12 +12,18 @@ TEMP_STOP_MILLIC="${TEMP_STOP_MILLIC:-82000}"
 MODEL="${MODEL:-/home/sunrise/gs132_web/models/competition_four_classes_yolov5s_v1_640x640_nv12.bin}"
 SCORE="${SCORE:-0.25}"
 NMS="${NMS:-0.45}"
+SAFE_ZONE_MATERIAL_SIDE="${SAFE_ZONE_MATERIAL_SIDE:-left}"
+SAFE_ZONE_DIVIDER_X_RATIO="${SAFE_ZONE_DIVIDER_X_RATIO:-0.50}"
+SAFE_ZONE_SCORE="${SAFE_ZONE_SCORE:-0.25}"
+SAFE_ZONE_CONFIRM_FRAMES="${SAFE_ZONE_CONFIRM_FRAMES:-3}"
+SAFE_ZONE_LOST_FRAMES="${SAFE_ZONE_LOST_FRAMES:-5}"
+SAFE_ZONE_TRACK_IOU="${SAFE_ZONE_TRACK_IOU:-0.30}"
 MAX_FPS="${MAX_FPS:-15}"
 WEB_FPS="${WEB_FPS:-10}"
 DEPTH_TARGETS="${DEPTH_TARGETS:-1}"
 CENTER_CONFIG="${CENTER_CONFIG:-$SCRIPT_DIR/vehicle_center_range_config.json}"
 ALIGN_CONFIRM_FRAMES="${ALIGN_CONFIRM_FRAMES:-2}"
-ALIGN_ANGLE_DEG="${ALIGN_ANGLE_DEG:-2.0}"
+ALIGN_BOX_INSIDE_RATIO="${ALIGN_BOX_INSIDE_RATIO:-0.90}"
 ANGLE_WINDOW="${ANGLE_WINDOW:-5}"
 FX="${FX:-234.5592382}"
 FY="${FY:-234.5592382}"
@@ -91,11 +97,17 @@ fi
 python3 -u "$APP_SCRIPT" \
   --operation-mode "$OPERATION_MODE" \
   --model "$MODEL" --score "$SCORE" --nms "$NMS" \
+  --safe-zone-score "$SAFE_ZONE_SCORE" \
+  --safe-zone-confirm-frames "$SAFE_ZONE_CONFIRM_FRAMES" \
+  --safe-zone-lost-frames "$SAFE_ZONE_LOST_FRAMES" \
+  --safe-zone-track-iou "$SAFE_ZONE_TRACK_IOU" \
+  --safe-zone-material-side "$SAFE_ZONE_MATERIAL_SIDE" \
+  --safe-zone-divider-x-ratio "$SAFE_ZONE_DIVIDER_X_RATIO" \
   --max-fps "$MAX_FPS" --depth-targets "$DEPTH_TARGETS" \
   --web-fps "$WEB_FPS" \
   --center-config "$CENTER_CONFIG" \
   --align-confirm-frames "$ALIGN_CONFIRM_FRAMES" \
-  --align-angle-deg "$ALIGN_ANGLE_DEG" \
+  --align-box-inside-ratio "$ALIGN_BOX_INSIDE_RATIO" \
   --angle-window "$ANGLE_WINDOW" \
   --port "$PORT" --fx "$FX" --fy "$FY" --cx "$CX" --cy "$CY" &
 APP_PID=$!
@@ -124,5 +136,5 @@ echo "Operation mode: $OPERATION_MODE"
 echo "Camera rate: $FPS FPS; center config: $CENTER_CONFIG"
 echo "Latest-frame pipeline: inference max $MAX_FPS FPS; web JPEG max $WEB_FPS FPS"
 echo "Materials: ordinary, core, lightblue danger, casualty (safe zone ignored)"
-echo "Confirm frames: $ALIGN_CONFIRM_FRAMES; angle tolerance: +/-${ALIGN_ANGLE_DEG} deg; thermal stop: $((TEMP_STOP_MILLIC / 1000))C"
+echo "Confirm frames: $ALIGN_CONFIRM_FRAMES; required box coverage: ${ALIGN_BOX_INSIDE_RATIO}; thermal stop: $((TEMP_STOP_MILLIC / 1000))C"
 wait -n "$STEREO_PID" "$APP_PID" "$WATCH_PID"

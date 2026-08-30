@@ -18,10 +18,15 @@
 
 #include "app_config.h"
 #include "battery_monitor.h"
+#include "box_servo_button_control.h"
+#include "buzzer_test.h"
 #include "chassis_calibration_65mm.h"
 #include "chassis_controller.h"
 #include "onboard_imu_test.h"
 #include "rdk_v1_link.h"
+#include "servo_controller.h"
+
+#define ROBOT_APP_ODOMETRY_SAMPLE_MS 50U
 
 /** 单个低有效按钮的非阻塞消抖状态。 */
 typedef struct
@@ -49,6 +54,102 @@ static RobotStartGate start_gate;
 static uint8_t selection_epoch;
 static uint8_t start_epoch;
 static bool remote_control_running;
+static uint16_t odometry_sample_sequence;
+static uint32_t last_odometry_sample_ms;
+static BoxServoButtonControl box_servo_buttons;
+/* 急停会把底盘状态改成ABORTED，因此必须先保存最初的底盘故障原因。 */
+static ChassisState latched_chassis_fault_state;
+
+static uint16_t ChassisFaultCode(ChassisState state);
+
+static int16_t SpeedX100ToMmPerSecond(int32_t speed_x100,
+                                     int8_t motion_direction)
+{
+  int64_t magnitude = speed_x100;
+  int64_t speed_mm_s;
+
+  if (magnitude < 0L) { magnitude = -magnitude; }
+  /*
+   * Mode128实测9956 counts=2000 mm，控制周期20 ms。
+   * speed_x100的换算可约成 speed_x100*1000/9956，整数舍入避免漂移。
+   */
+  speed_mm_s = (magnitude * 1000LL + 4978LL) / 9956LL;
+  if (speed_mm_s > 32767LL) { speed_mm_s = 32767LL; }
+  if (motion_direction < 0) { speed_mm_s = -speed_mm_s; }
+  if (motion_direction == 0) { speed_mm_s = 0LL; }
+  return (int16_t)speed_mm_s;
+}
+
+static int16_t YawRateMdpsToDdegPerSecond(int32_t yaw_rate_mdps)
+{
+  int32_t rounded;
+  if (yaw_rate_mdps >= 0L)
+  {
+    rounded = (yaw_rate_mdps + 50L) / 100L;
+  }
+  else
+  {
+    rounded = (yaw_rate_mdps - 50L) / 100L;
+  }
+  if (rounded > 32767L) { rounded = 32767L; }
+  if (rounded < -32768L) { rounded = -32768L; }
+  return (int16_t)rounded;
+}
+
+static void PublishOdometry(const ChassisStatus *chassis_status)
+{
+  RdkV1Odometry odometry;
+  int32_t left_speed_x100;
+  int32_t right_speed_x100;
+  uint32_t now = HAL_GetTick();
+
+  if (chassis_status == NULL) { return; }
+  if ((uint32_t)(now - last_odometry_sample_ms) <
+      ROBOT_APP_ODOMETRY_SAMPLE_MS)
+  {
+    return;
+  }
+  last_odometry_sample_ms = now;
+
+  /*
+   * 停车确认采用每侧前后轮中较大的速度幅值，不能用平均值掩盖
+   * 单轮仍在转动。四轮顺序为M1左后、M2右后、M3左前、M4右前。
+   */
+  left_speed_x100 = chassis_status->speed_x100[0];
+  if (left_speed_x100 < 0L) { left_speed_x100 = -left_speed_x100; }
+  {
+    int32_t m3_speed_x100 = chassis_status->speed_x100[2];
+    if (m3_speed_x100 < 0L) { m3_speed_x100 = -m3_speed_x100; }
+    if (m3_speed_x100 > left_speed_x100)
+    {
+      left_speed_x100 = m3_speed_x100;
+    }
+  }
+  right_speed_x100 = chassis_status->speed_x100[1];
+  if (right_speed_x100 < 0L) { right_speed_x100 = -right_speed_x100; }
+  {
+    int32_t m4_speed_x100 = chassis_status->speed_x100[3];
+    if (m4_speed_x100 < 0L) { m4_speed_x100 = -m4_speed_x100; }
+    if (m4_speed_x100 > right_speed_x100)
+    {
+      right_speed_x100 = m4_speed_x100;
+    }
+  }
+
+  odometry.left_speed_mm_s = SpeedX100ToMmPerSecond(
+      left_speed_x100, chassis_status->motion_direction);
+  odometry.right_speed_mm_s = SpeedX100ToMmPerSecond(
+      right_speed_x100, chassis_status->motion_direction);
+  /*
+   * ODOMETRY的车体角速度必须在停车时也持续反映当前板载IMU。
+   * chassis_status中的中环滤波量只在底盘RUNNING时更新，动作结束后会冻结；
+   * 若继续发送该残值，静止零偏和减速带冲击后的漂移测试都会得到假数据。
+   */
+  odometry.yaw_rate_ddeg_s = YawRateMdpsToDdegPerSecond(
+      g_onboard_imu_test_yaw_rate_mdps);
+  odometry.sample_sequence = ++odometry_sample_sequence;
+  RdkV1Link_SetOdometry(&odometry);
+}
 
 static uint8_t NextEpoch(uint8_t value)
 {
@@ -85,6 +186,7 @@ static uint8_t GetStmState(void)
 static void PublishLinkStatus(void)
 {
   RdkV1LocalStatus status;
+  ChassisStatus chassis_status;
   uint16_t flags = 0U;
   RdkV1Fault link_fault = RdkV1Link_GetFault();
 
@@ -98,6 +200,10 @@ static void PublishLinkStatus(void)
   status.alliance = start_gate.alliance;
   status.status_flags = flags;
   status.fault_code = LinkFaultCode(link_fault);
+  if (status.fault_code == 0U)
+  {
+    status.fault_code = ChassisFaultCode(latched_chassis_fault_state);
+  }
   if (BatteryMonitor_GetState() == BATTERY_MONITOR_LOW_LATCHED)
   {
     status.fault_code = 0x0010U;
@@ -106,6 +212,11 @@ static void PublishLinkStatus(void)
   status.battery_adc_raw = BatteryMonitor_GetRawAdc();
   status.battery_state = (uint8_t)BatteryMonitor_GetState();
   status.battery_calibrated = BATTERY_MONITOR_CALIBRATED != 0U;
+  ChassisController_GetStatus(&chassis_status);
+  status.left_target_x100 = (int16_t)chassis_status.left_target_x100;
+  status.right_target_x100 = (int16_t)chassis_status.right_target_x100;
+  status.left_pwm = chassis_status.pwm[0];
+  status.right_pwm = chassis_status.pwm[1];
   status.selection_epoch = selection_epoch;
   status.start_epoch = start_epoch;
   status.announce_team = !remote_control_running &&
@@ -243,6 +354,8 @@ HAL_StatusTypeDef RobotApp_Init(void)
   selection_epoch = 0U;
   start_epoch = 0U;
   remote_control_running = false;
+  latched_chassis_fault_state = CHASSIS_STATE_UNINITIALIZED;
+  BoxServoButtonControl_Init(&box_servo_buttons);
 
   /* 读取三个按钮当前电平，初始化时不把“上电正按住”当作有效沿。 */
   Button_Init(&start_button,
@@ -271,6 +384,12 @@ HAL_StatusTypeDef RobotApp_Init(void)
     MotorOutputs_Stop();
     return HAL_ERROR;
   }
+  if (ServoController_Init() != HAL_OK)
+  {
+    RobotStartGate_EnterFault(&start_gate);
+    MotorOutputs_Stop();
+    return HAL_ERROR;
+  }
   if (!RdkV1Link_Init())
   {
     RobotStartGate_EnterFault(&start_gate);
@@ -293,7 +412,11 @@ void RobotApp_Task(void)
   bool imu_ready;
   bool motion_permit;
   RdkV1MotionCommand command;
+  RdkV1ActuatorCommand actuator_command;
   ChassisStatus chassis_status;
+  bool chassis_parked;
+  bool box_disable_chord;
+  BoxServoButtonAction box_button_action;
 
   /* 每轮主循环只做快速 GPIO 采样和时间判断，不阻塞主循环。 */
   Button_Update(&start_button, now);
@@ -301,6 +424,11 @@ void RobotApp_Task(void)
   Button_Update(&blue_button, now);
 
   BatteryMonitor_Task();
+  if (BatteryMonitor_GetState() == BATTERY_MONITOR_LOW_LATCHED)
+  {
+    /* 上电即运行的本地低压保护：不等待RDK、选队或启动按键。 */
+    BuzzerTest_LatchContinuousAlarm();
+  }
   RdkV1Link_Task();
 
   /* 规则层只接收消抖后的稳定电平和单周期按下沿。 */
@@ -387,12 +515,103 @@ void RobotApp_Task(void)
   }
   ChassisController_Task();
   ChassisController_GetStatus(&chassis_status);
+  chassis_parked =
+      (chassis_status.pwm[0] == 0U) &&
+      (chassis_status.pwm[1] == 0U) &&
+      (chassis_status.pwm[2] == 0U) &&
+      (chassis_status.pwm[3] == 0U) &&
+      (chassis_status.left_target_x100 == 0) &&
+      (chassis_status.right_target_x100 == 0);
+  PublishOdometry(&chassis_status);
   if ((chassis_status.state >= CHASSIS_STATE_M1_STALL) &&
       (chassis_status.state != CHASSIS_STATE_COMPLETE))
   {
+    if (latched_chassis_fault_state == CHASSIS_STATE_UNINITIALIZED)
+    {
+      latched_chassis_fault_state = chassis_status.state;
+    }
     RobotApp_EmergencyStop();
   }
+
+  if (!motion_permit)
+  {
+    ServoController_DisableAll();
+  }
+  while (RdkV1Link_GetActuatorCommand(&actuator_command))
+  {
+    if (actuator_command.control_mode == SERVO_CONTROL_DISABLE)
+    {
+      (void)ServoController_SetCommand(actuator_command.actuator_id,
+                                       actuator_command.control_mode,
+                                       0,
+                                       0U);
+    }
+    else if (motion_permit)
+    {
+      (void)ServoController_SetCommand(
+          actuator_command.actuator_id,
+          actuator_command.control_mode,
+          actuator_command.target_ddeg,
+          actuator_command.maximum_rate_ddeg_s);
+    }
+  }
+
+  /*
+   * 已认证的remote/gamepad模式下复用实体按钮调试PC0方框舵机：
+   * PB3回135度并启用，PB4增加5度，PB5减少5度，PB4+PB5关闭。
+   * 双键使用原始低电平检测以缩短关闭延迟；普通自主模式按键含义不变。
+   */
+  box_disable_chord =
+      (HAL_GPIO_ReadPin(APP_KEY_RED_GPIO_PORT,
+                        APP_KEY_RED_PIN) == GPIO_PIN_RESET) &&
+      (HAL_GPIO_ReadPin(APP_KEY_BLUE_GPIO_PORT,
+                        APP_KEY_BLUE_PIN) == GPIO_PIN_RESET);
+  BoxServoButtonControl_Update(&box_servo_buttons,
+                               remote_control_running && motion_permit,
+                               chassis_parked,
+                               start_button.pressed_edge,
+                               red_button.pressed_edge,
+                               blue_button.pressed_edge,
+                               box_disable_chord,
+                               &box_button_action);
+  if (box_button_action.type == BOX_SERVO_BUTTON_ACTION_SET_ANGLE)
+  {
+    (void)ServoController_SetCommand(
+        SERVO_ACTUATOR_BOX,
+        SERVO_CONTROL_ANGLE,
+        box_button_action.target_ddeg,
+        box_button_action.maximum_rate_ddeg_s);
+  }
+  else if (box_button_action.type == BOX_SERVO_BUTTON_ACTION_DISABLE)
+  {
+    (void)ServoController_SetCommand(SERVO_ACTUATOR_BOX,
+                                     SERVO_CONTROL_DISABLE,
+                                     0,
+                                     0U);
+  }
+  ServoController_Task();
   PublishLinkStatus();
+}
+
+/*
+ * 底盘控制器的状态枚举不能直接冒充协议故障码。这里把会触发整车急停的
+ * 原始底盘原因映射到独立区间，并在急停覆盖底盘状态之前锁存。这样RDK
+ * 能区分M1～M4堵转、IMU失效和动作超时，不再只看到笼统的state=7。
+ */
+static uint16_t ChassisFaultCode(ChassisState state)
+{
+  switch (state)
+  {
+    case CHASSIS_STATE_M1_STALL: return 0x0020U;
+    case CHASSIS_STATE_M2_STALL: return 0x0021U;
+    case CHASSIS_STATE_M3_STALL: return 0x0022U;
+    case CHASSIS_STATE_M4_STALL: return 0x0023U;
+    case CHASSIS_STATE_IMU_FAULT: return 0x0030U;
+    case CHASSIS_STATE_INIT_FAULT: return 0x00F0U;
+    case CHASSIS_STATE_MOTION_TIMEOUT: return 0x0003U;
+    case CHASSIS_STATE_TURN_AUTHORITY_FAULT: return 0x0031U;
+    default: return 0U;
+  }
 }
 
 void RobotApp_EmergencyStop(void)
@@ -401,6 +620,7 @@ void RobotApp_EmergencyStop(void)
   remote_control_running = false;
   RobotStartGate_EnterFault(&start_gate);
   ChassisController_EmergencyStop();
+  ServoController_EmergencyStop();
   MotorOutputs_Stop();
 }
 

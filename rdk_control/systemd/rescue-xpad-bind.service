@@ -1,0 +1,7 @@
+[Unit]
+Description=Bind rescue robot Xbox receiver to Linux xpad
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rescue-xpad-bind
+RemainAfterExit=yes

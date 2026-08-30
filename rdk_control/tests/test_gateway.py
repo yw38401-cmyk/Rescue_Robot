@@ -13,10 +13,17 @@ sys.path.insert(0, str(ROOT / "modes"))
 
 import protocol
 import gateway_client
-from robot_gateway import GatewayState
+from robot_gateway import GatewayState, parse_args
 from autonomous import load_mission
 from autonomous import AutonomousRunner
-from remote_control import RemoteUiSession, drain_idle_gateway
+from remote_control import (
+    CLIENT_SOCKET_IO_TIMEOUT_S,
+    CLIENT_SESSION_TIMEOUT_S,
+    CLIENT_TIMEOUT_S,
+    RemoteUiSession,
+    drain_idle_gateway,
+    should_forward_gateway_message_to_ui,
+)
 from gateway_client import GatewayClient
 
 
@@ -37,6 +44,12 @@ class FakeGateway:
 
 
 class ProtocolTests(unittest.TestCase):
+    @patch("sys.argv", ["robot_gateway.py"])
+    def test_gateway_defaults_to_usb_cdc(self):
+        args = parse_args()
+        self.assertEqual(args.serial_port, "/dev/ttyACM0")
+        self.assertEqual(args.lock, Path("/run/rescue-robot/control-link.lock"))
+
     def test_remote_mode_is_declared_directly_in_heartbeat(self):
         normal = protocol.heartbeat_frame(1, 2, 3, True, False)
         remote = protocol.heartbeat_frame(1, 2, 3, True, True)
@@ -128,7 +141,8 @@ class GatewayStateTests(unittest.TestCase):
         self.state.detach()
         self.assertEqual(self.state.motion_kind, "none")
         self.assertEqual(self.state.linear_mm_s, 0)
-        self.assertEqual(list(self.state.pending_actuators), [])
+        self.assertEqual(list(self.state.pending_actuators),
+                         [(1, 0, 0, 0), (2, 0, 0, 0)])
 
     def test_stale_motion_becomes_zero_but_gateway_remains_ready(self):
         self.state.apply({
@@ -139,12 +153,40 @@ class GatewayStateTests(unittest.TestCase):
         self.assertEqual(self.state.motion_kind, "none")
         self.assertTrue(self.state.ever_had_controller)
 
-    def test_actuator_is_rejected_until_formal_executor_exists(self):
+    def test_parked_actuator_is_accepted_inside_commissioning_range(self):
+        self.assertEqual(self.state.apply({
+            "type": "actuator", "seq": 1, "actuator_id": 1,
+            "control_mode": 1, "target_ddeg": 1350,
+            "maximum_rate_ddeg_s": 100}, 1.01), "actuator")
+        self.assertEqual(list(self.state.pending_actuators),
+                         [(1, 1, 1350, 100)])
+
+    def test_actuator_rejects_motion_and_outside_commissioning_range(self):
+        self.state.apply({
+            "type": "command", "seq": 1, "linear_mm_s": 100,
+            "angular_ddeg_s": 0, "deadman": True}, 1.01)
         with self.assertRaises(ValueError):
             self.state.apply({
-                "type": "actuator", "seq": 1, "actuator_id": 1,
+                "type": "actuator", "seq": 2, "actuator_id": 1,
                 "control_mode": 1, "target_ddeg": 1350,
-                "maximum_rate_ddeg_s": 100}, 1.01)
+                "maximum_rate_ddeg_s": 100}, 1.02)
+        self.state.apply({"type": "release", "seq": 3}, 1.03)
+        with self.assertRaises(ValueError):
+            self.state.apply({
+                "type": "actuator", "seq": 4, "actuator_id": 1,
+                "control_mode": 1, "target_ddeg": 2000,
+                "maximum_rate_ddeg_s": 100}, 1.04)
+
+    def test_gamepad_can_move_box_servo_while_chassis_moves(self):
+        self.state.detach()
+        self.state.attach("gamepad", 2.0)
+        self.state.apply({
+            "type": "command", "seq": 1, "linear_mm_s": 100,
+            "angular_ddeg_s": 0, "deadman": True}, 2.01)
+        self.assertEqual(self.state.apply({
+            "type": "actuator", "seq": 2, "actuator_id": 1,
+            "control_mode": 1, "target_ddeg": 1300,
+            "maximum_rate_ddeg_s": 100}, 2.02), "actuator")
 
     def test_distance_action_is_idempotent_and_immutable(self):
         command = {
@@ -175,14 +217,14 @@ class GatewayStateTests(unittest.TestCase):
                 "type": "command", "seq": 2, "linear_mm_s": 3001,
                 "angular_ddeg_s": 0, "deadman": True}, 1.02)
 
-    def test_formal_remote_accepts_measured_reverse_300_and_rejects_301(self):
+    def test_formal_remote_accepts_reverse_800_and_rejects_801(self):
         self.state.apply({
-            "type": "command", "seq": 1, "linear_mm_s": -300,
+            "type": "command", "seq": 1, "linear_mm_s": -800,
             "angular_ddeg_s": 0, "deadman": True}, 1.01)
-        self.assertEqual(self.state.linear_mm_s, -300)
+        self.assertEqual(self.state.linear_mm_s, -800)
         with self.assertRaises(ValueError):
             self.state.apply({
-                "type": "command", "seq": 2, "linear_mm_s": -301,
+                "type": "command", "seq": 2, "linear_mm_s": -801,
                 "angular_ddeg_s": 0, "deadman": True}, 1.02)
 
 
@@ -222,6 +264,23 @@ class MissionTests(unittest.TestCase):
 
 
 class DiagnosticProfileTests(unittest.TestCase):
+    def test_wifi_io_timeout_does_not_weaken_motion_deadman(self):
+        self.assertGreaterEqual(CLIENT_SOCKET_IO_TIMEOUT_S, 1.0)
+        self.assertEqual(CLIENT_TIMEOUT_S, 0.15)
+        self.assertEqual(CLIENT_SESSION_TIMEOUT_S, 1.0)
+
+    def test_remote_ui_drops_high_rate_raw_stm32_messages(self):
+        self.assertFalse(should_forward_gateway_message_to_ui({
+            "type": "stm32_message"}))
+        self.assertFalse(should_forward_gateway_message_to_ui({
+            "type": "stm32_status"}))
+        self.assertFalse(should_forward_gateway_message_to_ui({
+            "type": "stm32_diagnostics"}))
+        self.assertTrue(should_forward_gateway_message_to_ui({
+            "type": "fault"}))
+        self.assertTrue(should_forward_gateway_message_to_ui({
+            "type": "error"}))
+
     def test_idle_remote_mode_drains_gateway_telemetry(self):
         gateway = FakeGateway("remote")
         gateway.receive_available = lambda: [
@@ -237,6 +296,15 @@ class DiagnosticProfileTests(unittest.TestCase):
                 "control_mode": 1, "target_ddeg": 900,
                 "maximum_rate_ddeg_s": 100}, 1.0)
 
+    def test_remote_profile_forwards_parked_actuator(self):
+        gateway = FakeGateway("remote")
+        session = RemoteUiSession(gateway, "12345678", "all")
+        self.assertEqual(session.apply_ui_message({
+            "type": "actuator", "seq": 1, "actuator_id": 2,
+            "control_mode": 1, "target_ddeg": 1350,
+            "maximum_rate_ddeg_s": 100}, 1.0), "actuator")
+        self.assertEqual(gateway.actuator_calls, [(2, 1, 1350, 100)])
+
     def test_servo_profile_rejects_nonzero_motion(self):
         session = RemoteUiSession(FakeGateway("servo-test"), "12345678",
                                   "servo")
@@ -244,6 +312,18 @@ class DiagnosticProfileTests(unittest.TestCase):
             session.apply_ui_message({
                 "type": "command", "seq": 1, "linear_mm_s": 1,
                 "angular_ddeg_s": 0, "deadman": True}, 1.0)
+
+    def test_servo_profile_bad_wasd_is_rejected_without_session_failure(self):
+        gateway = FakeGateway("servo-test")
+        session = RemoteUiSession(gateway, "12345678", "servo")
+        action, rejection = session.apply_ui_message_safely({
+            "type": "command", "seq": 1, "linear_mm_s": 300,
+            "angular_ddeg_s": 0, "deadman": True}, 1.0)
+        self.assertIsNone(action)
+        self.assertIn("rejects chassis motion", rejection)
+        self.assertEqual(gateway.cancel_calls, 1)
+        self.assertEqual(session.linear, 0)
+        self.assertFalse(session.deadman)
 
     def test_remote_release_immediately_cancels_gateway_motion(self):
         gateway = FakeGateway("remote")

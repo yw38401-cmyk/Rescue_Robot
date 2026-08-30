@@ -50,4 +50,11 @@ extern GPIO_TypeDef mock_gpio_c;
 #define KEY_BLUE_Pin        GPIO_PIN_5
 #define KEY_BLUE_GPIO_Port  (&mock_gpio_b)
 
+#define SERVO_1_Pin          GPIO_PIN_0
+#define SERVO_1_GPIO_Port    (&mock_gpio_c)
+#define SERVO_2_Pin          GPIO_PIN_1
+#define SERVO_2_GPIO_Port    (&mock_gpio_c)
+#define BUZZER_Pin           GPIO_PIN_10
+#define BUZZER_GPIO_Port     (&mock_gpio_a)
+
 #endif /* MAIN_H */

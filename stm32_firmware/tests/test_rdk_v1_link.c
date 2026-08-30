@@ -4,13 +4,22 @@
 #include <string.h>
 
 #include "rdk_v1_link.h"
+#include "usbd_cdc_if.h"
 #include "usart.h"
 
 uint32_t mock_uart4_instance;
 UART_HandleTypeDef huart4 = {UART4};
 static uint32_t mock_tick;
+static uint32_t mock_tick_step;
+static uint8_t last_tx_frame[16];
+static uint32_t tx_frame_count;
 
-uint32_t HAL_GetTick(void) { return mock_tick; }
+uint32_t HAL_GetTick(void)
+{
+  uint32_t value = mock_tick;
+  mock_tick += mock_tick_step;
+  return value;
+}
 uint32_t HAL_GetUIDw0(void) { return 0x12345678U; }
 uint32_t HAL_GetUIDw1(void) { return 0xABCDEF01U; }
 uint32_t HAL_GetUIDw2(void) { return 0x2468ACE0U; }
@@ -27,8 +36,20 @@ HAL_StatusTypeDef HAL_UART_Transmit_IT(UART_HandleTypeDef *uart,
                                       uint8_t *data,
                                       uint16_t length)
 {
-  (void)uart; (void)data; (void)length;
+  assert(length == sizeof(last_tx_frame));
+  memcpy(last_tx_frame, data, sizeof(last_tx_frame));
+  ++tx_frame_count;
+  RdkV1Link_OnTxComplete(uart);
   return HAL_OK;
+}
+
+uint8_t CDC_Transmit_FS(uint8_t *data, uint16_t length)
+{
+  assert(length == sizeof(last_tx_frame));
+  memcpy(last_tx_frame, data, sizeof(last_tx_frame));
+  ++tx_frame_count;
+  RdkV1Link_OnUsbTxComplete();
+  return USBD_OK;
 }
 
 static uint16_t Crc16(const uint8_t *data, uint16_t length)
@@ -121,6 +142,27 @@ int main(void)
   uint8_t frame[16];
   uint8_t payload[8];
   RdkV1MotionCommand command;
+  RdkV1ActuatorCommand actuator_command;
+  RdkV1Odometry odometry;
+
+  /* 50 ms周期必须发布协议规定的0x84有符号轮速和角速度。 */
+  mock_tick = 0U;
+  tx_frame_count = 0U;
+  assert(RdkV1Link_Init());
+  memset(&odometry, 0, sizeof(odometry));
+  odometry.left_speed_mm_s = -123;
+  odometry.right_speed_mm_s = 234;
+  odometry.yaw_rate_ddeg_s = -45;
+  odometry.sample_sequence = 7U;
+  RdkV1Link_SetOdometry(&odometry);
+  mock_tick = 50U;
+  RdkV1Link_Task();
+  assert(tx_frame_count == 1U);
+  assert(last_tx_frame[4] == 0x84U);
+  assert((int16_t)(last_tx_frame[6] | (last_tx_frame[7] << 8)) == -123);
+  assert((int16_t)(last_tx_frame[8] | (last_tx_frame[9] << 8)) == 234);
+  assert((int16_t)(last_tx_frame[10] | (last_tx_frame[11] << 8)) == -45);
+  assert((uint16_t)(last_tx_frame[12] | (last_tx_frame[13] << 8)) == 7U);
 
   /* heartbeat状态3表示网关处于remote模式，不需要实体按钮门。 */
   mock_tick = 0U;
@@ -131,6 +173,24 @@ int main(void)
   payload[6] = 3U;
   BuildFrame(frame, 0x01U, payload);
   Inject(frame);
+  assert(RdkV1Link_IsRemoteControlReady());
+
+  /*
+   * 回归：任务先读取now，解析心跳时刚好跨过1 ms。旧实现会用100-101
+   * 发生uint32_t下溢并立即误报心跳超时；解析后刷新now必须保持许可。
+   */
+  mock_tick = 0U;
+  mock_tick_step = 0U;
+  assert(RdkV1Link_Init());
+  SetLocalStatus();
+  memset(payload, 0, sizeof(payload));
+  PutU16(&payload[4], 7U);
+  payload[6] = 3U;
+  BuildFrame(frame, 0x01U, payload);
+  mock_tick = 100U;
+  mock_tick_step = 1U;
+  Inject(frame);
+  mock_tick_step = 0U;
   assert(RdkV1Link_IsRemoteControlReady());
 
   mock_tick = 0U;
@@ -158,6 +218,31 @@ int main(void)
   assert(command.kind == RDK_V1_MOTION_VELOCITY);
   assert(command.linear_mm_s == 200);
   assert(command.angular_ddeg_s == 100);
+
+  /* 停车且已许可时接收两路保守标定范围内的语义角度命令。 */
+  memset(payload, 0, 8U);
+  payload[0] = 1U;
+  payload[1] = 1U;
+  PutU16(&payload[2], 1350U);
+  PutU16(&payload[4], 100U);
+  BuildFrame(frame, 0x11U, payload);
+  Inject(frame);
+  assert(RdkV1Link_GetActuatorCommand(&actuator_command));
+  assert(actuator_command.actuator_id == 1U);
+  assert(actuator_command.control_mode == 1U);
+  assert(actuator_command.target_ddeg == 1350);
+  assert(actuator_command.maximum_rate_ddeg_s == 100U);
+
+  /* 未许可时仍接受mode=0关闭命令，保证失联/退出能够撤销脉冲。 */
+  RdkV1Link_SetMotionArmed(false);
+  memset(payload, 0, 8U);
+  payload[0] = 2U;
+  BuildFrame(frame, 0x11U, payload);
+  Inject(frame);
+  assert(RdkV1Link_GetActuatorCommand(&actuator_command));
+  assert(actuator_command.actuator_id == 2U);
+  assert(actuator_command.control_mode == 0U);
+  RdkV1Link_SetMotionArmed(true);
 
   memset(payload, 0, 8U);
   PutU16(payload, 3000U);
@@ -247,14 +332,14 @@ int main(void)
   assert(RdkV1Link_GetMotionCommand(&command));
   assert(command.linear_mm_s == 0 && command.angular_ddeg_s == 0);
 
-  /* 完整链路必须接受实测300 mm/s倒车值。 */
+  /* 完整链路按用户要求接受最高800 mm/s倒车，801必须拒绝。 */
   RdkV1Link_SetMotionArmed(true);
   memset(payload, 0, sizeof(payload));
-  PutU16(payload, (uint16_t)(int16_t)-300);
+  PutU16(payload, (uint16_t)(int16_t)-800);
   BuildFrame(frame, 0x10U, payload);
   Inject(frame);
   assert(RdkV1Link_GetMotionCommand(&command));
-  assert(command.linear_mm_s == -300);
+  assert(command.linear_mm_s == -800);
 
   mock_tick = 0U;
   assert(RdkV1Link_Init());

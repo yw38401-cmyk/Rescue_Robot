@@ -9,9 +9,16 @@
 3. 使用 HSV 颜色规则把浅蓝色正方体标为危险目标，并从可搬运目标中排除。
 4. 排除安全区，只在具有有效深度的可搬运物资中选择最近目标。
 5. 将目标底部中心与人工标定的两条中心边界比较。
-6. YOLO检测框中心位于标定区域内、相对车辆中轴角度绝对值不超过2°，并连续满足两帧后显示“已对准”；任一条件失效立即取消。
+6. YOLO检测框中心位于标定区域内、相对车辆中轴角度绝对值不超过2°且框内覆盖率达到90%，并连续满足两帧后显示“已对准”；任一条件失效立即取消。
+7. 将安全区作为独立只读感知结果输出；默认同一检测框连续满足3帧、相邻帧IoU不低于0.30后才标记为稳定，并允许最多5个推理帧的短时漏检保持。
 
-当前程序不会发送电机命令，也不会直接控制 PWM。
+当前视觉程序不会发送电机命令，也不会直接控制PWM；它在`alignment.json`增加观测序号、单调时钟时间戳和停距，由独立的`rdk_control/modes/materials_approach.py`通过统一网关发送语义动作。
+
+### 安全区只读接口
+
+浏览器或上层状态机读取`http://10.62.87.204:8086/safe-zone.json`。`state`取值为`waiting`、`absent`、`candidate`、`stable`或`held`；消费者必须同时检查`stable=true`和时间戳新鲜度。`held`只表示当前帧漏检但尚在短时保持窗口，不能冒充当前帧识别。
+
+正式场地按机器人面对安全区入口时的相机视角，当前冻结为左半区物资、右半区伤员。由于斜视透视，检测框水平中点不能作为真实隔板；接口固定输出`partition_method=projective_geometry_required`和`partition_configured=false`，在安全区四角/隔板透视几何完成前不得据此自动投放。
 
 图像处理采用“最新帧”流水线：ROS图像回调只更新一个单帧缓存，独立线程执行
 YOLO与对准逻辑，另一个线程负责网页JPEG压缩。处理速度短时落后时会主动丢弃
@@ -36,10 +43,10 @@ YOLO与对准逻辑，另一个线程负责网页JPEG压缩。处理速度短时
 
 ## RDK 部署
 
-下面命令在 Windows PowerShell 执行，RDK 当前地址为 `172.20.10.6`：
+下面命令在 Windows PowerShell 执行，RDK 当前地址为 `10.62.87.204`：
 
 ```powershell
-ssh sunrise@172.20.10.6 "mkdir -p /home/sunrise/gs132_web/models"
+ssh sunrise@10.62.87.204 "mkdir -p /home/sunrise/gs132_web/models"
 
 scp .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
     .\rdk_vision\materials_alignment\start_ordinary_core_nearest_align.sh `
@@ -52,14 +59,14 @@ scp .\rdk_vision\materials_alignment\ordinary_core_nearest_align_web.py `
     .\rdk_vision\materials_alignment\vehicle_center_range_web.py `
     .\rdk_vision\materials_alignment\start_vehicle_center_range_web.sh `
     .\rdk_vision\materials_alignment\camera_web.py `
-    sunrise@172.20.10.6:/home/sunrise/gs132_web/
+    sunrise@10.62.87.204:/home/sunrise/gs132_web/
 ```
 
 首次部署示例配置时执行：
 
 ```powershell
 scp .\rdk_vision\materials_alignment\config\vehicle_center_range_config.example.json `
-    sunrise@172.20.10.6:/home/sunrise/gs132_web/vehicle_center_range_config.json
+    sunrise@10.62.87.204:/home/sunrise/gs132_web/vehicle_center_range_config.json
 ```
 
 如果 RDK 上已有经过实车标定的 `vehicle_center_range_config.json`，不要执行上一条覆盖命令。
@@ -68,7 +75,7 @@ scp .\rdk_vision\materials_alignment\config\vehicle_center_range_config.example.
 
 ```powershell
 scp .\competition_four_classes_yolov5s_v1_640x640_nv12.bin `
-    sunrise@172.20.10.6:/home/sunrise/gs132_web/models/
+    sunrise@10.62.87.204:/home/sunrise/gs132_web/models/
 ```
 
 请先在保存模型的本机目录中执行这条命令。RDK 上已存在并通过 `hrt_model_exec model_info` 检查时无需重复上传。
@@ -86,7 +93,7 @@ sudo ./start_vehicle_center_range_web.sh
 电脑浏览器打开：
 
 ```text
-http://172.20.10.6:8087
+http://10.62.87.204:8087
 ```
 
 拖动 `L1/L2` 和 `R1/R2` 四个点，使两条边界覆盖小车中轴线上摆放的物资。参数会保存到：
@@ -115,7 +122,7 @@ sudo ./start_ordinary_core_nearest_align.sh
 电脑浏览器打开：
 
 ```text
-http://172.20.10.6:8086
+http://10.62.87.204:8086
 ```
 
 当前默认值：
@@ -158,7 +165,7 @@ sudo ./start_ordinary_core_static_angle.sh
 电脑浏览器打开：
 
 ```text
-http://172.20.10.6:8088
+http://10.62.87.204:8088
 ```
 
 页面显示最近物块的相对角度、直线距离、估算横向偏移和检测框区域覆盖率。可用`ANGLE_WINDOW`调整中值窗口，例如：
@@ -183,7 +190,7 @@ sudo env ANGLE_WINDOW=7 ./start_ordinary_core_static_angle.sh
 
 ```powershell
 scp .\rdk_vision\materials_alignment\config\vehicle_center_search_config_1280x1088.json `
-    sunrise@172.20.10.6:/home/sunrise/gs132_web/vehicle_center_search_config.json
+    sunrise@10.62.87.204:/home/sunrise/gs132_web/vehicle_center_search_config.json
 ```
 
 该文件固定使用标定页图片中显示的归一化点位：`L1=(0.5383,0.0000)`、`L2=(0.0976,0.9064)`、`R1=(0.5282,0.0000)`、`R2=(0.4090,1.0000)`。它只用于旋转后的原始左目搜索画面。搜索处理图是原图的等比例缩放，因此归一化点位无需重新标定。
@@ -196,7 +203,7 @@ chmod +x start_vehicle_center_search_range_web.sh
 sudo ./start_vehicle_center_search_range_web.sh
 ```
 
-浏览器打开`http://172.20.10.6:8089`检查两条边界是否覆盖原先标定范围。只有相机安装位置发生变化时才重新拖动保存。不要用现有深度配置覆盖它。
+浏览器打开`http://10.62.87.204:8089`检查两条边界是否覆盖原先标定范围。只有相机安装位置发生变化时才重新拖动保存。不要用现有深度配置覆盖它。
 
 视觉单独测试时还没有电控停车确认，可显式关闭确认门槛：
 
@@ -206,7 +213,7 @@ chmod +x start_ordinary_core_two_stage.sh
 sudo env REQUIRE_STOP_ACK=0 ./start_ordinary_core_two_stage.sh
 ```
 
-网页仍使用`http://172.20.10.6:8086`。模式切换时相机和网页服务会暂时退出，StereoNet默认约需数秒启动；同一端口随后恢复，已加载页面的MJPEG画面会每秒尝试自动重连。若浏览器自身停止重试，再手动刷新一次。
+网页仍使用`http://10.62.87.204:8086`。模式切换时相机和网页服务会暂时退出，StereoNet默认约需数秒启动；同一端口随后恢复，已加载页面的MJPEG画面会每秒尝试自动重连。若浏览器自身停止重试，再手动刷新一次。
 
 SEARCH默认推理上限为30 FPS，网页只编码5 FPS、JPEG质量70，并把NMS最终候选限制为12个，以优先保障对准判断。网页帧率低不代表YOLO推理帧率低，应以页面中的“推理 FPS / 处理耗时”或`alignment.json`为准。需要测纯推理上限时可用`SEARCH_WEB_FPS=-1`完全关闭JPEG编码；`SEARCH_WEB_FPS=0`表示不限速编码，不要用于性能测试。
 
@@ -251,7 +258,7 @@ scp `
   .\rdk_vision\materials_alignment\continuous_target_selector.py `
   .\rdk_vision\materials_alignment\start_ordinary_core_nearest_align.sh `
   .\rdk_vision\materials_alignment\start_ordinary_core_continuous_stereo.sh `
-  sunrise@172.20.10.6:/home/sunrise/gs132_web/
+  sunrise@10.62.87.204:/home/sunrise/gs132_web/
 ```
 
 必须保留RDK上已经按StereoNet校正画面标定的：
@@ -280,7 +287,7 @@ bash -n start_ordinary_core_continuous_stereo.sh
 sudo ./start_ordinary_core_continuous_stereo.sh
 ```
 
-浏览器打开`http://172.20.10.6:8086`。默认等价参数为：
+浏览器打开`http://10.62.87.204:8086`。默认等价参数为：
 
 ```bash
 sudo env FPS=10.0 MAX_FPS=12 WEB_FPS=10 DEPTH_TARGETS=3 \
@@ -337,7 +344,7 @@ scp `
   .\rdk_vision\materials_alignment\stereo_frame_gate.py `
   .\rdk_vision\materials_alignment\depth_snapshot_client.py `
   .\rdk_vision\materials_alignment\start_ordinary_core_triggered_depth.sh `
-  sunrise@172.20.10.6:/home/sunrise/gs132_web/
+  sunrise@10.62.87.204:/home/sunrise/gs132_web/
 ```
 
 首次部署搜索中心配置时，把仓库内恢复的配置改名上传：
@@ -345,7 +352,7 @@ scp `
 ```powershell
 scp `
   .\rdk_vision\materials_alignment\config\vehicle_center_search_config_1280x1088.json `
-  sunrise@172.20.10.6:/home/sunrise/gs132_web/vehicle_center_search_config.json
+  sunrise@10.62.87.204:/home/sunrise/gs132_web/vehicle_center_search_config.json
 ```
 
 不要用示例文件覆盖RDK上已经实车标定的`vehicle_center_range_config.json`。模型也不纳入Git，RDK必须保留：
@@ -373,7 +380,7 @@ sudo ./start_ordinary_core_triggered_depth.sh
 
 启动成功应依次看到`SEARCH application HTTP endpoint is ready`、
 `DEPTH confirmation application HTTP endpoint is ready`和`PHASE: SEARCH`。
-浏览器打开`http://172.20.10.6:8086`。
+浏览器打开`http://10.62.87.204:8086`。
 
 ### MobaXterm运行时调试
 
@@ -470,13 +477,13 @@ sudo env SEARCH_FAR_END_Y_RATIO=0.30 SEARCH_FAR_MIN_HALF_WIDTH_PX=8 \
 - 中心范围标定工具可以复用由本对齐程序启动的StereoNet；但不能复用仅启动了原始`mipi_cam`的旧采集进程。
 - 网页无画面时，先确认启动终端仍持续收到相机帧，再检查 `8086` 端口和电脑到 RDK 的网络。
 - 温度达到默认 `82 °C` 时，启动脚本会终止主程序和 StereoNet。
-- 对准提醒尚未接入电控；实车联调前必须先定义并验证协议、超时和停车策略。
+- 已加入有人值守的单次对准/接近控制层，但尚未完成架空和落地整套实车验收；异常时先执行`sudo robot-mode stop`，必要时立即切断电机主电源。
 
-## 后续电控接口边界
+## 电控接口边界
 
-后续可把 `alignment.json` 中的 `state/message` 或程序内部对准状态映射为协议化事件，但不得直接把网页状态等同于电机执行命令。正式联调必须满足：
+`materials_approach.py`读取`alignment.json`，但不会把网页状态直接等同于电机执行命令。没有新鲜有效目标时，视觉与控制器均显式处于`searching`，底盘保持取消/零速；发现目标后必须检查观测序号、单调时间戳、控制链路就绪状态和停车确认，再通过统一网关发送速度、转向或正向距离语义动作。正式联调必须满足：
 
-1. RDK 输出带版本、序号和 CRC 的协议帧。
+1. RDK通过正式USB CDC V1链路输出带版本、序号和CRC的协议帧；UART4只作必要时回退。
 2. STM32 对通信和运动命令分别设置超时。
 3. 视觉目标丢失或进程退出时，STM32 自动停车。
 4. STM32 保留速度限幅、急停和故障锁止的最终控制权。

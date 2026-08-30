@@ -67,6 +67,14 @@ Invoke-C11Test `
     -IncludePaths @($includeRoot)
 
 Invoke-C11Test `
+    -Name 'box_servo_button_control' `
+    -Sources @(
+        (Join-Path $sourceRoot 'box_servo_button_control.c'),
+        (Join-Path $testRoot 'test_box_servo_button_control.c')
+    ) `
+    -IncludePaths @($includeRoot)
+
+Invoke-C11Test `
     -Name 'robot_app_host' `
     -Sources @(
         (Join-Path $sourceRoot 'robot_start_gate.c'),
@@ -78,6 +86,7 @@ Invoke-C11Test `
         (Join-Path $sourceRoot 'distance_profile_controller.c'),
         (Join-Path $sourceRoot 's_curve_velocity_profile.c'),
         (Join-Path $sourceRoot 'chassis_controller.c'),
+        (Join-Path $sourceRoot 'box_servo_button_control.c'),
         (Join-Path $sourceRoot 'robot_app.c'),
         (Join-Path $testRoot 'test_robot_app.c')
     ) `
@@ -119,6 +128,22 @@ Invoke-C11Test `
     -Sources @(
         (Join-Path $sourceRoot 'battery_monitor.c'),
         (Join-Path $testRoot 'test_battery_monitor.c')
+    ) `
+    -IncludePaths @($mockRoot, $includeRoot)
+
+Invoke-C11Test `
+    -Name 'servo_controller_host' `
+    -Sources @(
+        (Join-Path $sourceRoot 'servo_controller.c'),
+        (Join-Path $testRoot 'test_servo_controller.c')
+    ) `
+    -IncludePaths @($mockRoot, $includeRoot)
+
+Invoke-C11Test `
+    -Name 'buzzer_test_host' `
+    -Sources @(
+        (Join-Path $sourceRoot 'buzzer_test.c'),
+        (Join-Path $testRoot 'test_buzzer_test.c')
     ) `
     -IncludePaths @($mockRoot, $includeRoot)
 

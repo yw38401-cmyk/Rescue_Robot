@@ -22,6 +22,7 @@
 #include "i2c.h"
 #include "tim.h"
 #include "usart.h"
+#include "usb_device.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -32,6 +33,7 @@
 #include "buzzer_test.h"
 #include "independent_watchdog.h"
 #include "rdk_v1_link.h"
+#include "servo_controller.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -104,6 +106,7 @@ int main(void)
   MX_TIM8_Init();
   MX_UART4_Init();
   MX_I2C1_Init();
+  MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
   /*
    * 所有 CubeMX 外设初始化完成后再初始化机器人应用。
@@ -219,6 +222,12 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
   RdkV1Link_OnUartError(huart);
+}
+
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* TIM6每个20 ms舵机帧只调度2~3个GPIO边沿，不延时、不打印。 */
+  ServoController_OnTimerTick(htim);
 }
 
 /* USER CODE END 4 */

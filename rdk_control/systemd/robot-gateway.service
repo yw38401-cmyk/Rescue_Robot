@@ -1,5 +1,5 @@
 [Unit]
-Description=Rescue Robot single-owner UART4 gateway
+Description=Rescue Robot single-owner USB CDC control gateway
 After=network.target
 Conflicts=mode73_offline_4m.service
 Conflicts=mode74_single_side_left30.service mode75_button_straight_turn.service
@@ -11,7 +11,7 @@ User=sunrise
 Group=sunrise
 RuntimeDirectory=rescue-robot
 RuntimeDirectoryMode=0750
-ExecStart=/usr/bin/python3 /home/sunrise/rdk_control/robot_gateway.py
+ExecStart=/usr/bin/python3 /home/sunrise/rdk_control/robot_gateway.py --serial-port /dev/serial/by-id/usb-STMicroelectronics_STM32_Virtual_ComPort_3459386D3335-if00
 Restart=always
 RestartSec=1
 

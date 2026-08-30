@@ -116,6 +116,13 @@ int main(void)
   assert(!ChassisController_SetVelocityCommand(3001, 0));
   ChassisController_EmergencyStop();
 
+  /* 倒车独立滑条最高800 mm/s，绝对速度超过300时开放高PWM包络。 */
+  ResetController();
+  ChassisController_SetSafetyPermit(true);
+  assert(ChassisController_SetVelocityCommand(-800, 0));
+  assert(!ChassisController_SetVelocityCommand(-801, 0));
+  ChassisController_EmergencyStop();
+
   ResetController();
   ChassisController_SetSafetyPermit(true);
   assert(ChassisController_StartTimedHeadingHold(40.0f, 5000U));
@@ -176,6 +183,19 @@ int main(void)
   assert(status.target_yaw_rate_mdps == 60000L);
   assert(status.left_target_x100 == 600L);
   assert(status.right_target_x100 == 6600L);
+  ChassisController_EmergencyStop();
+
+  /* 降低角速度后必须按v/omega推导更大半径，内轮不再固定为6。 */
+  ResetController();
+  ChassisController_SetSafetyPermit(true);
+  assert(ChassisController_SetVelocityCommand(300, 200));
+  mock_tick = 20U;
+  g_onboard_imu_test_sample.sample_tick_ms = mock_tick;
+  ChassisController_Task();
+  status = ReadStatus();
+  assert(status.target_yaw_rate_mdps == 20000L);
+  assert(status.left_target_x100 > 600L);
+  assert(status.left_target_x100 < status.right_target_x100);
   ChassisController_EmergencyStop();
 
   /* Mode120倒车左转使用同一实测参数并镜像左右轮：左66、右6。 */

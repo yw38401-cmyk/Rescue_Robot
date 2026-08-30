@@ -7,6 +7,13 @@ __pycache__/
 .pytest_cache/
 .coverage
 
+# Generated documents and deployment bundles are reproducible local outputs.
+output/
+/rdk_control_gamepad_*.tgz
+
+# Windows reserved-name artifact created by redirected SSH tooling.
+/NUL
+
 # RDK deployment model artifacts are transferred separately.
 rdk_vision/**/*.bin
 

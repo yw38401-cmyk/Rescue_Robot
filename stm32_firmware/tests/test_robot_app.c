@@ -13,6 +13,7 @@
 #include "onboard_imu_test.h"
 #include "rdk_v1_link.h"
 #include "robot_app.h"
+#include "servo_controller.h"
 #include "tim.h"
 
 GPIO_TypeDef mock_gpio_a = {1U, 0U};
@@ -45,22 +46,43 @@ static unsigned int unsafe_direction_write_count;
 static unsigned int safe_output_low_write_count;
 static bool mock_remote_control;
 static bool mock_motion_armed;
+static BatteryMonitorState mock_battery_state = BATTERY_MONITOR_READY;
+static unsigned int continuous_alarm_latch_count;
+static unsigned int servo_command_count;
+static uint8_t last_servo_actuator_id;
+static uint8_t last_servo_control_mode;
+static int16_t last_servo_target_ddeg;
+static uint16_t last_servo_rate_ddeg_s;
+static RdkV1Odometry last_odometry;
+static unsigned int odometry_publish_count;
 
 HAL_StatusTypeDef BatteryMonitor_Init(void) { return HAL_OK; }
 void BatteryMonitor_Task(void) {}
-bool BatteryMonitor_IsMotionSafe(void) { return true; }
+bool BatteryMonitor_IsMotionSafe(void)
+{
+  return mock_battery_state == BATTERY_MONITOR_READY;
+}
 bool BatteryMonitor_IsSampleValid(void) { return true; }
 uint16_t BatteryMonitor_GetBatteryMv(void) { return 12000U; }
 uint16_t BatteryMonitor_GetRawAdc(void) { return 0U; }
 BatteryMonitorState BatteryMonitor_GetState(void)
 {
-  return BATTERY_MONITOR_READY;
+  return mock_battery_state;
+}
+void BuzzerTest_LatchContinuousAlarm(void)
+{
+  continuous_alarm_latch_count++;
 }
 
 bool RdkV1Link_Init(void) { return true; }
 void RdkV1Link_Task(void) {}
 void RdkV1Link_SetMotionArmed(bool armed) { mock_motion_armed = armed; }
 void RdkV1Link_SetLocalStatus(const RdkV1LocalStatus *status) { (void)status; }
+void RdkV1Link_SetOdometry(const RdkV1Odometry *odometry)
+{
+  last_odometry = *odometry;
+  odometry_publish_count++;
+}
 bool RdkV1Link_IsHeartbeatReady(void) { return true; }
 bool RdkV1Link_IsRemoteControlReady(void) { return mock_remote_control; }
 bool RdkV1Link_IsTeamConfirmed(RobotAlliance alliance, uint8_t epoch)
@@ -78,6 +100,26 @@ bool RdkV1Link_GetMotionCommand(RdkV1MotionCommand *command)
 }
 RdkV1Fault RdkV1Link_GetFault(void) { return RDK_V1_FAULT_NONE; }
 uint16_t RdkV1Link_GetRdkBootId(void) { return 1U; }
+bool RdkV1Link_GetActuatorCommand(RdkV1ActuatorCommand *command)
+{
+  (void)command;
+  return false;
+}
+HAL_StatusTypeDef ServoController_Init(void) { return HAL_OK; }
+void ServoController_Task(void) {}
+bool ServoController_SetCommand(uint8_t actuator_id, uint8_t control_mode,
+                                int16_t target_ddeg,
+                                uint16_t maximum_rate_ddeg_s)
+{
+  servo_command_count++;
+  last_servo_actuator_id = actuator_id;
+  last_servo_control_mode = control_mode;
+  last_servo_target_ddeg = target_ddeg;
+  last_servo_rate_ddeg_s = maximum_rate_ddeg_s;
+  return true;
+}
+void ServoController_DisableAll(void) {}
+void ServoController_EmergencyStop(void) {}
 
 uint32_t HAL_GetTick(void)
 {
@@ -165,6 +207,13 @@ static void PressAndDebounce(GPIO_PinState *button_state)
   AdvanceAndTask(31U);
 }
 
+static void ReleaseAndDebounce(GPIO_PinState *button_state)
+{
+  *button_state = GPIO_PIN_SET;
+  RobotApp_Task();
+  AdvanceAndTask(31U);
+}
+
 int main(void)
 {
   /* 初始化必须先清零四驱全部输出，且不得写出任何高电平命令。 */
@@ -210,6 +259,54 @@ int main(void)
   assert(mock_motion_armed);
   assert(RobotApp_GetAlliance() == ROBOT_ALLIANCE_NONE);
   assert(!RobotApp_IsStartLatched());
+
+  /* 停车时ODOMETRY仍必须发布当前IMU角速度，不能保留运动中环残值。 */
+  g_onboard_imu_test_yaw_rate_mdps = 1234L;
+  AdvanceAndTask(50U);
+  assert(odometry_publish_count > 0U);
+  assert(last_odometry.left_speed_mm_s == 0);
+  assert(last_odometry.right_speed_mm_s == 0);
+  assert(last_odometry.yaw_rate_ddeg_s == 12);
+
+  /* remote/gamepad停车时，三个实体按钮只控制PC0方框舵机。 */
+  PressAndDebounce(&start_state);
+  assert(last_servo_actuator_id == SERVO_ACTUATOR_BOX);
+  assert(last_servo_control_mode == SERVO_CONTROL_ANGLE);
+  assert(last_servo_target_ddeg == 1350);
+  assert(last_servo_rate_ddeg_s == 100U);
+  ReleaseAndDebounce(&start_state);
+
+  PressAndDebounce(&red_state);
+  assert(last_servo_actuator_id == SERVO_ACTUATOR_BOX);
+  assert(last_servo_control_mode == SERVO_CONTROL_ANGLE);
+  assert(last_servo_target_ddeg == 1400);
+  ReleaseAndDebounce(&red_state);
+
+  PressAndDebounce(&blue_state);
+  assert(last_servo_actuator_id == SERVO_ACTUATOR_BOX);
+  assert(last_servo_control_mode == SERVO_CONTROL_ANGLE);
+  assert(last_servo_target_ddeg == 1350);
+  ReleaseAndDebounce(&blue_state);
+
+  /* PB4+PB5原始低电平组合不等消抖，当前循环就关闭方框输出。 */
+  red_state = GPIO_PIN_RESET;
+  blue_state = GPIO_PIN_RESET;
+  RobotApp_Task();
+  assert(last_servo_actuator_id == SERVO_ACTUATOR_BOX);
+  assert(last_servo_control_mode == SERVO_CONTROL_DISABLE);
+  assert(servo_command_count >= 4U);
+  red_state = GPIO_PIN_SET;
+  blue_state = GPIO_PIN_SET;
+  AdvanceAndTask(31U);
+
+  /* 不依赖RDK模式或按钮：低压锁存一出现就长鸣并停车。 */
+  mock_battery_state = BATTERY_MONITOR_LOW_LATCHED;
+  AdvanceAndTask(1U);
+  assert(continuous_alarm_latch_count > 0U);
+  assert(RobotApp_IsFaulted());
+  assert(!mock_motion_armed);
+  assert(htim3.compare_ch1 == 0U);
+  assert(htim3.compare_ch4 == 0U);
 
   puts("robot_app host tests passed");
   return 0;

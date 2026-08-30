@@ -45,17 +45,45 @@ int main(void)
   assert(BatteryMonitor_IsSampleValid());
   assert(BatteryMonitor_GetRawAdc() == 1400U);
   assert(BatteryMonitor_GetBatteryMv() ==
-      (uint16_t)(((uint64_t)1400U * 3300U * 11U + (4095U / 2U)) / 4095U));
+      (uint16_t)(((uint64_t)1400U * BATTERY_MONITOR_ADC_REFERENCE_MV *
+                  BATTERY_MONITOR_DIVIDER_NUMERATOR +
+                  ((BATTERY_MONITOR_ADC_FULL_SCALE *
+                    BATTERY_MONITOR_DIVIDER_DENOMINATOR) / 2U)) /
+                 (BATTERY_MONITOR_ADC_FULL_SCALE *
+                  BATTERY_MONITOR_DIVIDER_DENOMINATOR)));
   assert(BatteryMonitor_IsMotionSafe());
 
   mock_tick = 50U;
-  mock_raw = 1200U;
+  mock_raw = BATTERY_MONITOR_LOW_THRESHOLD_RAW;
   BatteryMonitor_Task();
   assert(BatteryMonitor_GetState() == BATTERY_MONITOR_READY);
   mock_tick = 550U;
   BatteryMonitor_Task();
+  assert(BatteryMonitor_GetState() == BATTERY_MONITOR_READY);
+
+  mock_tick = 600U;
+  mock_raw = BATTERY_MONITOR_LOW_THRESHOLD_RAW - 1U;
+  BatteryMonitor_Task();
+  assert(BatteryMonitor_GetState() == BATTERY_MONITOR_READY);
+  mock_tick = 1100U;
+  BatteryMonitor_Task();
   assert(BatteryMonitor_GetState() == BATTERY_MONITOR_LOW_LATCHED);
   assert(!BatteryMonitor_IsMotionSafe());
+
+  mock_tick = 0U;
+  mock_raw = 1400U;
+  assert(BatteryMonitor_Init() == HAL_OK);
+  mock_tick = 50U;
+  mock_raw = BATTERY_MONITOR_LOW_THRESHOLD_RAW - 1U;
+  BatteryMonitor_Task();
+  assert(BatteryMonitor_GetState() == BATTERY_MONITOR_READY);
+  mock_tick = 500U;
+  mock_raw = BATTERY_MONITOR_LOW_THRESHOLD_RAW;
+  BatteryMonitor_Task();
+  assert(BatteryMonitor_GetState() == BATTERY_MONITOR_READY);
+  mock_tick = 550U;
+  BatteryMonitor_Task();
+  assert(BatteryMonitor_GetState() == BATTERY_MONITOR_READY);
 
   mock_tick = 0U;
   mock_raw = 1400U;

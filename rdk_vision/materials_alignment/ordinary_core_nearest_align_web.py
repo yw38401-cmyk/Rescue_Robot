@@ -58,6 +58,8 @@ PAGE = """<!doctype html>
     .legend{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin:8px}.dot{display:inline-block;width:12px;height:12px;border:2px solid;margin-right:5px;vertical-align:-1px}
     #alignment{font-size:24px;font-weight:700;padding:10px;margin:8px 0;border-radius:8px;background:#292929;color:#ddd}
     #alignment.aligned{background:#087a36;color:#fff}#alignment.left,#alignment.right{background:#6b5200;color:#fff}
+    #safe-zone{font-size:18px;padding:7px;margin:8px 0;border-radius:8px;background:#292929;color:#bbb}
+    #safe-zone.stable{background:#713071;color:#fff}#safe-zone.candidate{color:#ff9cff}#safe-zone.held{background:#6b5200;color:#fff}
     table{width:100%;border-collapse:collapse;margin-top:8px;background:#181818}th,td{padding:7px;border:1px solid #333}th{color:#aaa}
   </style>
 </head>
@@ -65,20 +67,25 @@ PAGE = """<!doctype html>
   <h1>RDK X5 · GS130W · 最近物资中轴线对准</h1>
   <div class="legend"><span><i class="dot" style="border-color:#00dc00"></i>普通</span><span><i class="dot" style="border-color:#ff7800"></i>核心/伤员</span><span><i class="dot" style="border-color:#ff0000"></i>危险</span><span><i class="dot" style="border-color:#ffff00"></i>待确认</span></div>
   <div id="alignment">等待目标和深度数据</div>
+  <div id="safe-zone">等待安全区检测结果</div>
   <div class="note" id="performance">推理帧率 -- FPS，处理耗时 -- ms</div>
   <img id="video" src="/stream.mjpg" alt="等待相机画面……">
   <div class="note">目标中心点必须位于青色和橙色边界之间，并且相对车身中轴角度接近0°；框内覆盖率只作观察，不参与判定</div>
   <table><thead><tr><th>顺序</th><th>目标</th><th>前向深度 Z</th><th>相机直线距离 R</th><th>最近目标角度</th><th>有效深度点</th></tr></thead><tbody id="targets"><tr><td colspan="6">等待数据</td></tr></tbody></table>
   <script>
   async function refresh(){try{
-    const [d,a,s]=await Promise.all([
+    const [d,a,s,z]=await Promise.all([
       fetch('/targets.json',{cache:'no-store'}).then(r=>r.json()),
       fetch('/alignment.json',{cache:'no-store'}).then(r=>r.json()),
-      fetch('/depth-result.json',{cache:'no-store'}).then(r=>r.json())
+      fetch('/depth-result.json',{cache:'no-store'}).then(r=>r.json()),
+      fetch('/safe-zone.json',{cache:'no-store'}).then(r=>r.json())
     ]);
     const rows=d.length?d:(s.status==='confirmed'?[{rank:'快照',z:s.z_m,range:s.range_m,samples:s.samples}]:[]);
     document.getElementById('targets').innerHTML=rows.length?rows.map(x=>`<tr><td>#${x.rank}</td><td>${x.name||'--'}</td><td>${x.z==null?'--':Number(x.z).toFixed(2)+' m'}</td><td>${x.range==null?'--':Number(x.range).toFixed(2)+' m'}</td><td>${x.rank===1&&a.raw_angle_deg!=null?Number(a.raw_angle_deg).toFixed(1)+'°':'--'}</td><td>${x.samples||0}</td></tr>`).join(''):'<tr><td colspan="6">当前没有有效目标距离</td></tr>';
     const e=document.getElementById('alignment');e.className=a.state||'';e.textContent=a.message||'等待目标和深度数据';
+    const zoneOrder=z.zone_order_configured?(z.material_zone_side==='left'?'方向：左物资 / 右伤员':'方向：右物资 / 左伤员'):'方向未配置';
+    const partition=`${zoneOrder}；分区：${z.partition_message||'等待透视几何结果'}`;
+    const zone=document.getElementById('safe-zone');zone.className=z.state||'';zone.textContent=`安全区：${z.message||'等待结果'}${z.detected?`，置信度 ${(100*(z.score||0)).toFixed(1)}%，连续 ${z.confirm_count||0}/${z.required_confirm_frames||0} 帧`:''}，${partition}`;
     const inference=a.inference_paused?'暂停':`${(a.fps||0).toFixed(1)} FPS / ${(a.processing_ms||0).toFixed(1)} ms`;
     document.getElementById('performance').textContent=`模式 ${a.operation_mode||'--'}，阶段 ${a.search_stage||'--'}，推理 ${inference}，预处理 ${(a.preprocess_ms||0).toFixed(1)} ms，BPU ${(a.inference_ms||0).toFixed(1)} ms，后处理 ${(a.postprocess_ms||0).toFixed(1)} ms，JPEG ${(a.jpeg_ms||0).toFixed(1)} ms，输入丢弃 ${a.input_dropped||0} 帧`;
   }catch(e){}}
@@ -104,6 +111,12 @@ class DistanceFrameStore(FrameStore):
             "state": "waiting",
             "message": "等待目标和深度数据",
         }
+        self.safe_zone = {
+            "state": "waiting",
+            "message": "等待安全区检测结果",
+            "detected": False,
+            "stable": False,
+        }
 
     def update_targets(self, targets):
         with self.condition:
@@ -120,6 +133,14 @@ class DistanceFrameStore(FrameStore):
     def alignment_snapshot(self):
         with self.condition:
             return dict(self.alignment)
+
+    def update_safe_zone(self, safe_zone):
+        with self.condition:
+            self.safe_zone = dict(safe_zone)
+
+    def safe_zone_snapshot(self):
+        with self.condition:
+            return dict(self.safe_zone)
 
 
 def make_clean_handler(frames, page, depth_result_file=""):
@@ -147,6 +168,19 @@ def make_clean_handler(frames, page, depth_result_file=""):
             if self.path == "/alignment.json":
                 content = json.dumps(
                     frames.alignment_snapshot(),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(content)
+                return
+            if self.path == "/safe-zone.json":
+                content = json.dumps(
+                    frames.safe_zone_snapshot(),
                     ensure_ascii=False,
                     separators=(",", ":"),
                 ).encode("utf-8")
@@ -226,6 +260,45 @@ def load_center_config(path):
                 raise ValueError("corridor point coordinates must be in [0, 1]")
             config[side].append({"x": x, "y": y})
     return config_path, config
+
+
+def load_expected_target(path, max_age, now=None):
+    """Load the fresh SEARCH target lock used by the gated DEPTH stage."""
+    if not path:
+        return None
+    try:
+        values = json.loads(Path(path).read_text(encoding="utf-8"))
+        name = str(values["name"])
+        sequence = int(values["observation_sequence"])
+        captured = float(values["captured_monotonic_s"])
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+    current = time.monotonic() if now is None else float(now)
+    age = current - captured
+    if not name or sequence < 0 or not math.isfinite(captured):
+        return None
+    if age < -0.25 or age > max_age:
+        return None
+    return {
+        "name": name,
+        "observation_sequence": sequence,
+        "captured_monotonic_s": captured,
+    }
+
+
+def select_locked_depth_target(stereo_targets, expected_target):
+    """Accept exactly one DEPTH result whose identity matches SEARCH."""
+    if expected_target is None:
+        return None, 0
+    matching = [
+        target
+        for target in stereo_targets
+        if target.get("model_name", target.get("name"))
+        == expected_target["name"]
+    ]
+    if len(matching) != 1:
+        return None, len(matching)
+    return matching[0], 1
 
 
 # Class order and anchors from
@@ -488,6 +561,82 @@ def material_agnostic_nms(boxes, scores, class_ids, threshold, max_detections):
     return material_indices[local]
 
 
+def safe_zone_nms(
+        boxes, scores, class_ids, score_threshold, nms_threshold, max_detections):
+    """Return only safe-zone detections without changing material selection."""
+    safe_zone_indices = np.flatnonzero(
+        (class_ids == 3) & (scores >= score_threshold)
+    )
+    if safe_zone_indices.size == 0:
+        return np.empty(0, dtype=np.int64)
+    local = nms(
+        boxes[safe_zone_indices],
+        scores[safe_zone_indices],
+        nms_threshold,
+        max_detections,
+    )
+    return safe_zone_indices[local]
+
+
+def box_iou_xyxy(first_box, second_box):
+    """Calculate intersection-over-union for two (x1, y1, x2, y2) boxes."""
+    if first_box is None or second_box is None:
+        return 0.0
+    intersection_left = max(float(first_box[0]), float(second_box[0]))
+    intersection_top = max(float(first_box[1]), float(second_box[1]))
+    intersection_right = min(float(first_box[2]), float(second_box[2]))
+    intersection_bottom = min(float(first_box[3]), float(second_box[3]))
+    intersection_width = max(0.0, intersection_right - intersection_left)
+    intersection_height = max(0.0, intersection_bottom - intersection_top)
+    intersection_area = intersection_width * intersection_height
+    first_area = max(
+        0.0,
+        (float(first_box[2]) - float(first_box[0]))
+        * (float(first_box[3]) - float(first_box[1])),
+    )
+    second_area = max(
+        0.0,
+        (float(second_box[2]) - float(second_box[0]))
+        * (float(second_box[3]) - float(second_box[1])),
+    )
+    union_area = first_area + second_area - intersection_area
+    if union_area <= 0.0:
+        return 0.0
+    return intersection_area / union_area
+
+
+def update_safe_zone_track(
+        previous_box,
+        previous_confirm_count,
+        previous_missed_frames,
+        detected_box,
+        required_confirm_frames,
+        minimum_track_iou,
+        allowed_missed_frames):
+    """Confirm a zone, then tolerate a bounded number of missed frames."""
+    if detected_box is None:
+        missed_frames = previous_missed_frames + 1
+        was_stable = (
+            previous_box is not None
+            and previous_confirm_count >= required_confirm_frames
+        )
+        if was_stable and missed_frames <= allowed_missed_frames:
+            return (
+                previous_box,
+                previous_confirm_count,
+                missed_frames,
+                0.0,
+                True,
+                True,
+            )
+        return None, 0, 0, 0.0, False, False
+    track_iou = box_iou_xyxy(previous_box, detected_box)
+    same_zone = previous_box is not None and track_iou >= minimum_track_iou
+    confirm_count = previous_confirm_count + 1 if same_zone else 1
+    stable = confirm_count >= required_confirm_frames
+    return tuple(detected_box), confirm_count, 0, track_iou, stable, False
+
+
 def output_array(output):
     shape = tuple(int(value) for value in output.properties.shape)
     array = np.asarray(output.buffer)
@@ -661,6 +810,10 @@ class Yolov5CameraNode(Node):
         self.search_alignment_latch_until = 0.0
         self.last_search_render_time = 0.0
         self.inference_pause_logged = False
+        self.safe_zone_track_box = None
+        self.safe_zone_confirm_count = 0
+        self.safe_zone_missed_frames = 0
+        self.safe_zone_track_score = None
 
         # ROS callbacks must stay short. The image callback only replaces this
         # one-frame slot, so stale frames are discarded instead of building a
@@ -736,6 +889,195 @@ class Yolov5CameraNode(Node):
             f"inferred={self.completed_frames}, input_dropped={self.input_dropped}, "
             f"depth={self.depth_received}, jpeg={self.jpeg_frames}, "
             f"web_dropped={self.web_dropped}, web_frames={self.frames.sequence}"
+        )
+
+    def update_safe_zone_observation(
+            self,
+            selected,
+            boxes,
+            scores,
+            resize_ratio,
+            pad_x,
+            pad_y,
+            frame_shape,
+            now):
+        """Publish one primary safe-zone detection with temporal stability."""
+        frame_height, frame_width = frame_shape
+        candidates = []
+        for index in selected:
+            box = boxes[index]
+            mapped_box = (
+                int(np.clip((box[0] - pad_x) / resize_ratio, 0, frame_width - 1)),
+                int(np.clip((box[1] - pad_y) / resize_ratio, 0, frame_height - 1)),
+                int(np.clip((box[2] - pad_x) / resize_ratio, 0, frame_width - 1)),
+                int(np.clip((box[3] - pad_y) / resize_ratio, 0, frame_height - 1)),
+            )
+            x1, y1, x2, y2 = mapped_box
+            if x2 <= x1 or y2 <= y1:
+                continue
+            area_ratio = ((x2 - x1) * (y2 - y1)) / float(
+                frame_width * frame_height
+            )
+            candidates.append(
+                {
+                    "box": mapped_box,
+                    "score": float(scores[index]),
+                    "area_ratio": float(area_ratio),
+                }
+            )
+
+        primary = candidates[0] if candidates else None
+        detected_box = primary["box"] if primary is not None else None
+        (
+            self.safe_zone_track_box,
+            self.safe_zone_confirm_count,
+            self.safe_zone_missed_frames,
+            track_iou,
+            stable,
+            held_during_dropout,
+        ) = update_safe_zone_track(
+            self.safe_zone_track_box,
+            self.safe_zone_confirm_count,
+            self.safe_zone_missed_frames,
+            detected_box,
+            self.args.safe_zone_confirm_frames,
+            self.args.safe_zone_track_iou,
+            self.args.safe_zone_lost_frames,
+        )
+        if primary is not None:
+            self.safe_zone_track_score = primary["score"]
+        elif not held_during_dropout:
+            self.safe_zone_track_score = None
+
+        observation = {
+            "state": "absent",
+            "message": "当前帧未检测到安全区",
+            "detected": False,
+            "stable": False,
+            "class_id": 3,
+            "class_name": "safe_zone",
+            "candidate_count": len(candidates),
+            "confirm_count": self.safe_zone_confirm_count,
+            "required_confirm_frames": self.args.safe_zone_confirm_frames,
+            "minimum_track_iou": self.args.safe_zone_track_iou,
+            "track_iou": float(track_iou),
+            "observed_this_frame": primary is not None,
+            "held_during_dropout": bool(held_during_dropout),
+            "missed_frames": self.safe_zone_missed_frames,
+            "allowed_missed_frames": self.args.safe_zone_lost_frames,
+            "observation_sequence": int(self.completed_frames + 1),
+            "observed_monotonic_s": float(now),
+            "operation_mode": self.args.operation_mode,
+            "partition_method": "projective_geometry_required",
+            "zone_order_configured": (
+                self.args.safe_zone_material_side != "unconfigured"
+            ),
+            "partition_configured": False,
+            "partition_state": (
+                "geometry_unverified"
+                if self.args.safe_zone_material_side != "unconfigured"
+                else "unconfigured"
+            ),
+            "partition_message": (
+                "斜视透视几何尚未确认，禁止使用检测框平分结果投放"
+                if self.args.safe_zone_material_side != "unconfigured"
+                else "尚未配置物资区位于安全区左侧或右侧"
+            ),
+            "material_zone_side": self.args.safe_zone_material_side,
+            "legacy_divider_x_ratio": self.args.safe_zone_divider_x_ratio,
+        }
+        active_box = self.safe_zone_track_box
+        if active_box is not None:
+            x1, y1, x2, y2 = active_box
+            center_x = (x1 + x2) / 2.0
+            center_y = (y1 + y2) / 2.0
+            if held_during_dropout:
+                state = "held"
+                message = "安全区短时漏检，保持最近稳定结果"
+            else:
+                state = "stable" if stable else "candidate"
+                message = (
+                    "安全区检测稳定"
+                    if stable
+                    else "安全区连续帧确认中"
+                )
+            observation.update(
+                {
+                    "state": state,
+                    "message": message,
+                    "detected": True,
+                    "stable": bool(stable),
+                    "score": self.safe_zone_track_score,
+                    "box": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
+                    "center_x_px": float(center_x),
+                    "center_y_px": float(center_y),
+                    "center_x_ratio": float(center_x / frame_width),
+                    "center_y_ratio": float(center_y / frame_height),
+                    "width_ratio": float((x2 - x1) / frame_width),
+                    "height_ratio": float((y2 - y1) / frame_height),
+                    "area_ratio": float(
+                        ((x2 - x1) * (y2 - y1))
+                        / float(frame_width * frame_height)
+                    ),
+                }
+            )
+        self.frames.update_safe_zone(observation)
+        return observation
+
+    @staticmethod
+    def describe_safe_subzone(box, frame_width, frame_height):
+        """Build explicit pixel and normalized geometry for one delivery subzone."""
+        x1, y1, x2, y2 = box
+        center_x = (x1 + x2) / 2.0
+        center_y = (y1 + y2) / 2.0
+        return {
+            "box": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
+            "center_x_px": float(center_x),
+            "center_y_px": float(center_y),
+            "center_x_ratio": float(center_x / frame_width),
+            "center_y_ratio": float(center_y / frame_height),
+        }
+
+    @staticmethod
+    def draw_safe_zone(frame, observation):
+        """Draw the independent safe-zone result without marking it as material."""
+        if not observation["detected"]:
+            return
+        box = observation["box"]
+        if observation["held_during_dropout"]:
+            color = (0, 165, 255)
+        elif observation["stable"]:
+            color = (220, 70, 220)
+        else:
+            color = (255, 0, 255)
+        cv2.rectangle(
+            frame,
+            (box["x1"], box["y1"]),
+            (box["x2"], box["y2"]),
+            color,
+            3,
+        )
+        if observation["held_during_dropout"]:
+            label = (
+                f"SAFE ZONE HOLD {observation['missed_frames']}/"
+                f"{observation['allowed_missed_frames']}"
+            )
+        else:
+            label = (
+                f"SAFE ZONE {'STABLE' if observation['stable'] else 'CHECK'} "
+                f"{observation['confirm_count']}/"
+                f"{observation['required_confirm_frames']}"
+            )
+        text_y = max(18, box["y1"] - 6)
+        cv2.putText(
+            frame,
+            label,
+            (box["x1"], text_y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.52,
+            color,
+            2,
+            cv2.LINE_AA,
         )
 
     def stop_workers(self):
@@ -866,6 +1208,20 @@ class Yolov5CameraNode(Node):
             f"Reloaded vehicle-center corridor: "
             f"left={config['left']}; right={config['right']}"
         )
+
+    def add_control_contract(self, alignment, observed_monotonic_s):
+        """Attach the freshness and stopping contract consumed by RDK control."""
+        alignment.update(
+            {
+                "observation_sequence": int(self.completed_frames + 1),
+                "observed_monotonic_s": float(observed_monotonic_s),
+                "standoff_mm": int(round(self.args.near_cm * 10.0)),
+                "required_box_inside_ratio": float(
+                    self.args.align_box_inside_ratio
+                ),
+            }
+        )
+        return alignment
 
     def select_eye(self, combined):
         frame = combined
@@ -1113,6 +1469,7 @@ class Yolov5CameraNode(Node):
                         "alignment_latched": True,
                     }
                 )
+                self.add_control_contract(result, now)
                 self.frames.update_alignment(result)
                 return result
             if (
@@ -1131,6 +1488,7 @@ class Yolov5CameraNode(Node):
                     "operation_mode": "search",
                     "alignment_latched": False,
                 }
+                self.add_control_contract(result, now)
                 self.frames.update_alignment(result)
                 return result
             self.aligned_frames = 0
@@ -1150,6 +1508,7 @@ class Yolov5CameraNode(Node):
                 "aligned": False,
                 "operation_mode": self.args.operation_mode,
             }
+            self.add_control_contract(result, now)
             self.frames.update_alignment(result)
             return result
 
@@ -1181,6 +1540,18 @@ class Yolov5CameraNode(Node):
             else None
         )
         half_band_px = abs(right_x - left_x) * width / 2.0
+        polygon = self.corridor_polygon(width, height).astype(np.float32)
+        box_polygon = np.asarray(
+            [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
+            dtype=np.float32,
+        )
+        intersection_area, _ = cv2.intersectConvexConvex(
+            polygon, box_polygon
+        )
+        box_area = max(1.0, float(x2 - x1) * float(y2 - y1))
+        box_inside_ratio = min(
+            1.0, max(0.0, float(intersection_area) / box_area)
+        )
         if self.args.operation_mode == "search":
             left_px, right_px = sorted((left_x * width, right_x * width))
             corridor_axis_x = (left_px + right_px) / 2.0
@@ -1207,31 +1578,22 @@ class Yolov5CameraNode(Node):
             center_error_px = center_x - corridor_axis_x
             signed_distance = effective_half_width_px - abs(center_error_px)
             half_band_px = effective_half_width_px
-            box_inside_ratio = 0.0
         else:
-            polygon = self.corridor_polygon(width, height).astype(np.float32)
             signed_distance = cv2.pointPolygonTest(
                 polygon, (float(center_x), float(center_y)), True
             )
-            box_polygon = np.asarray(
-                [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
-                dtype=np.float32,
-            )
-            intersection_area, _ = cv2.intersectConvexConvex(
-                polygon, box_polygon
-            )
-            box_area = max(1.0, float(x2 - x1) * float(y2 - y1))
-            box_inside_ratio = min(
-                1.0, max(0.0, float(intersection_area) / box_area)
-            )
         if self.args.operation_mode == "search":
-            # SEARCH is intentionally only YOLO + calibrated center corridor.
-            # The depth phase may apply stricter geometric confirmation later.
-            inside = signed_distance >= 0.0
+            # SEARCH stays YOLO-only, but the full target box must be inside
+            # the calibrated corridor before the stop/depth handoff is armed.
+            inside = (
+                signed_distance >= 0.0
+                and box_inside_ratio >= self.args.align_box_inside_ratio
+            )
         else:
             inside = (
                 signed_distance >= 0.0
                 and abs(raw_angle_deg) <= self.args.align_angle_deg
+                and box_inside_ratio >= self.args.align_box_inside_ratio
             )
 
         if inside:
@@ -1330,6 +1692,7 @@ class Yolov5CameraNode(Node):
             "corridor_distance_px": float(signed_distance),
             "confirm_count": int(self.aligned_frames),
         }
+        self.add_control_contract(result, now)
         self.frames.update_alignment(result)
         return result
 
@@ -1530,17 +1893,39 @@ class Yolov5CameraNode(Node):
                     self.args.score, self.args.search_acquire_score
                 )
             elif self.args.operation_mode == "continuous":
-                # Orange casualty candidates may use the same lower detector
-                # threshold as SEARCH acquisition, but HSV must confirm them.
+                # Continuous mode sees the full rectified image. Orange
+                # casualty candidates may use the SEARCH acquisition score,
+                # but HSV confirmation below remains mandatory.
                 decode_score = min(
                     self.args.score, self.args.search_acquire_score
                 )
+            decode_score = min(decode_score, self.args.safe_zone_score)
             boxes, scores, class_ids = decode_yolov5(
                 outputs,
                 self.model_width,
                 self.model_height,
                 decode_score,
             )
+            safe_zone_selected = safe_zone_nms(
+                boxes,
+                scores,
+                class_ids,
+                self.args.safe_zone_score,
+                self.args.nms,
+                self.args.max_det,
+            )
+            safe_zone_observation = self.update_safe_zone_observation(
+                safe_zone_selected,
+                boxes,
+                scores,
+                resize_ratio,
+                pad_x,
+                pad_y,
+                frame_shape,
+                now,
+            )
+            if frame is not None:
+                self.draw_safe_zone(frame, safe_zone_observation)
             selected = material_agnostic_nms(
                 boxes,
                 scores,
@@ -1640,6 +2025,7 @@ class Yolov5CameraNode(Node):
             stereo_targets = []
             search_targets = []
             hazard_targets = []
+            detected_model_names = []
             accepted_targets = 0
             hazard_detected = False
             for index in selected:
@@ -1678,6 +2064,7 @@ class Yolov5CameraNode(Node):
                 )
                 if x2 <= x1 or y2 <= y1:
                     continue
+                detected_model_names.append(class_name)
                 box_width = x2 - x1
                 box_height = y2 - y1
                 size_px = float(np.sqrt(box_width * box_height))
@@ -1757,6 +2144,13 @@ class Yolov5CameraNode(Node):
                             {
                                 "box": (x1, y1, x2, y2),
                                 "name": display_name,
+                                # Rectification changes HSV statistics.  In a
+                                # triggered DEPTH burst, SEARCH has already
+                                # validated the material colour and identity,
+                                # so match its lock against the model class.
+                                # target_eligible still rejects light-blue
+                                # hazards and the hazard model class above.
+                                "model_name": class_name,
                                 "score": score,
                                 **stereo_measurement,
                             }
@@ -1765,48 +2159,101 @@ class Yolov5CameraNode(Node):
 
             self.draw_vehicle_center(frame)
 
-            centered_hazard = False
             if self.args.operation_mode == "search":
                 # Without depth, the largest eligible box is the most useful
                 # nearest-target proxy. The depth phase will verify real range.
                 search_targets.sort(key=lambda item: item["size_px"], reverse=True)
                 nearest_targets = search_targets[:1]
             elif self.args.operation_mode == "continuous":
-                # Continuous mode observes the whole rectified image. OpenCV
-                # color validation has already removed hazards, safe zones and
-                # color-unknown boxes from stereo_targets. Real stereo range,
-                # rather than box size or axis proximity, selects the target.
+                # Continuous mode keeps StereoNet and YOLO active together and
+                # selects by measured range across the full rectified image.
                 nearest_targets = select_nearest_valid_targets(
                     stereo_targets,
                     self.args.depth_targets,
                 )
+                centered_hazard = False
             else:
-                # DEPTH must verify the material that SEARCH placed on the
-                # vehicle axis. An unrelated valid object at the image edge
-                # must not hide a centered light-blue hazard rejection.
-                centered_hazard = any(
-                    self.box_center_inside_corridor(
-                        target["box"], original_width, original_height
-                    )
-                    for target in hazard_targets
+                target_lock_required = bool(self.args.expected_target_file)
+                expected_target = load_expected_target(
+                    self.args.expected_target_file,
+                    self.args.expected_target_max_age,
+                    now,
                 )
-                centered_stereo_targets = [
-                    target
-                    for target in stereo_targets
-                    if self.box_center_inside_corridor(
-                        target["box"], original_width, original_height
+                target_lock_match_count = 0
+                if target_lock_required:
+                    # SEARCH already established the vehicle-center alignment.
+                    # DEPTH re-detects only to obtain the rectified ROI and must
+                    # return the same material identity. Multiple same-name
+                    # candidates are ambiguous and therefore fail closed.
+                    locked_target, target_lock_match_count = (
+                        select_locked_depth_target(
+                            stereo_targets,
+                            expected_target,
+                        )
                     )
-                ]
-                centered_stereo_targets.sort(key=lambda item: item["range"])
-                nearest_targets = centered_stereo_targets[
-                    : min(1, self.args.depth_targets)
-                ]
+                    nearest_targets = (
+                        [locked_target] if locked_target is not None else []
+                    )
+                    centered_hazard = False
+                else:
+                    # Standalone DEPTH mode retains its original hand-calibrated
+                    # corridor behavior when no SEARCH target lock was supplied.
+                    centered_hazard = any(
+                        self.box_center_inside_corridor(
+                            target["box"], original_width, original_height
+                        )
+                        for target in hazard_targets
+                    )
+                    centered_stereo_targets = [
+                        target
+                        for target in stereo_targets
+                        if self.box_center_inside_corridor(
+                            target["box"], original_width, original_height
+                        )
+                    ]
+                    centered_stereo_targets.sort(
+                        key=lambda item: item["range"]
+                    )
+                    nearest_targets = centered_stereo_targets[
+                        : min(1, self.args.depth_targets)
+                    ]
             nearest = nearest_targets[0] if nearest_targets else None
             alignment = self.update_nearest_alignment(
                 nearest,
                 (original_height, original_width),
                 now,
             )
+            if (
+                self.args.operation_mode == "depth"
+                and target_lock_required
+            ):
+                alignment.update(
+                    {
+                        "target_lock_required": True,
+                        "target_lock_matched": nearest is not None,
+                        "target_lock_match_count": target_lock_match_count,
+                        "expected_target_name": (
+                            expected_target["name"]
+                            if expected_target is not None
+                            else None
+                        ),
+                        "target_lock_sequence": (
+                            expected_target["observation_sequence"]
+                            if expected_target is not None
+                            else None
+                        ),
+                        "detected_model_names": detected_model_names,
+                        "depth_candidate_model_names": [
+                            target.get("model_name")
+                            for target in stereo_targets
+                        ],
+                    }
+                )
+                if nearest is None:
+                    alignment["message"] = (
+                        "深度阶段：等待唯一且身份一致的SEARCH锁定目标"
+                    )
+                self.frames.update_alignment(alignment)
             if self.args.operation_mode == "depth" and centered_hazard:
                 nearest_targets = []
                 nearest = None
@@ -2049,6 +2496,8 @@ def parse_args():
     )
     parser.add_argument("--topic", default="/StereoNetNode/rectified_image")
     parser.add_argument("--depth-topic", default="/StereoNetNode/stereonet_depth")
+    parser.add_argument("--expected-target-file", default="")
+    parser.add_argument("--expected-target-max-age", type=float, default=10.0)
     parser.add_argument(
         "--model",
         default=(
@@ -2094,6 +2543,17 @@ def parse_args():
     )
     parser.add_argument("--nms", type=float, default=0.45)
     parser.add_argument("--max-det", type=int, default=20)
+    parser.add_argument("--safe-zone-score", type=float, default=0.25)
+    parser.add_argument("--safe-zone-confirm-frames", type=int, default=3)
+    parser.add_argument("--safe-zone-lost-frames", type=int, default=5)
+    parser.add_argument("--safe-zone-track-iou", type=float, default=0.30)
+    parser.add_argument(
+        "--safe-zone-material-side",
+        choices=("unconfigured", "left", "right"),
+        default="left",
+        help="material-zone side when facing the safe-zone entrance",
+    )
+    parser.add_argument("--safe-zone-divider-x-ratio", type=float, default=0.50)
     parser.add_argument("--max-fps", type=float, default=15.0)
     parser.add_argument(
         "--processing-width",
@@ -2116,6 +2576,12 @@ def parse_args():
         default="/home/sunrise/gs132_web/vehicle_center_range_config.json",
     )
     parser.add_argument("--align-confirm-frames", type=int, default=2)
+    parser.add_argument(
+        "--align-box-inside-ratio",
+        type=float,
+        default=0.90,
+        help="minimum fraction of the target box inside the vehicle corridor",
+    )
     parser.add_argument("--align-angle-deg", type=float, default=2.0)
     parser.add_argument("--angle-window", type=int, default=5)
     parser.add_argument("--fx", type=float, default=234.5592382)
@@ -2178,22 +2644,36 @@ def main():
         raise ValueError("--nms must be between 0 and 1")
     if args.max_det < 1:
         raise ValueError("--max-det must be at least 1")
+    if not 0.0 < args.safe_zone_score <= 1.0:
+        raise ValueError("--safe-zone-score must be in (0, 1]")
+    if args.safe_zone_confirm_frames < 1:
+        raise ValueError("--safe-zone-confirm-frames must be positive")
+    if args.safe_zone_lost_frames < 0:
+        raise ValueError("--safe-zone-lost-frames must be non-negative")
+    if not 0.0 < args.safe_zone_track_iou <= 1.0:
+        raise ValueError("--safe-zone-track-iou must be in (0, 1]")
+    if not 0.20 <= args.safe_zone_divider_x_ratio <= 0.80:
+        raise ValueError("--safe-zone-divider-x-ratio must be in [0.20, 0.80]")
     if args.processing_width < 0:
         raise ValueError("--processing-width must be non-negative")
     if args.distance_window < 1 or args.alert_confirm_frames < 1:
         raise ValueError("distance window and alert confirmation must be positive")
     if args.alert_confirm_frames > args.distance_window:
         raise ValueError("alert confirmation cannot exceed distance window")
-    if args.near_cm <= 0.0 or args.clear_margin_cm < 0.0:
+    if not 0.0 < args.near_cm <= 400.0 or args.clear_margin_cm < 0.0:
         raise ValueError("distance thresholds are invalid")
     if not 1 <= args.depth_targets <= 5:
         raise ValueError("--depth-targets must be between 1 and 5")
+    if args.expected_target_max_age <= 0.0:
+        raise ValueError("--expected-target-max-age must be positive")
     if not 0.0 <= args.depth_roi_margin < 0.45:
         raise ValueError("--depth-roi-margin must be in [0, 0.45)")
     if not 20.0 <= args.foreground_percentile <= 80.0:
         raise ValueError("--foreground-percentile must be between 20 and 80")
     if args.align_confirm_frames < 1:
         raise ValueError("--align-confirm-frames must be at least 1")
+    if not 0.0 < args.align_box_inside_ratio <= 1.0:
+        raise ValueError("--align-box-inside-ratio must be in (0.0, 1.0]")
     if not 0.0 < args.align_angle_deg <= 30.0:
         raise ValueError("--align-angle-deg must be in (0.0, 30.0]")
     if not 1 <= args.angle_window <= 30:

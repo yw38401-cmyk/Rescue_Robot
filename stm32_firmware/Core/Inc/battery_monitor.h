@@ -7,18 +7,20 @@
 #include "stm32f4xx_hal.h"
 
 /*
- * 控制板手册给出PC3采用100 kΩ/10 kΩ分压，名义倍率为11:1。
- * 整车无法在电池安装状态下安全接触测量端，因此本版明确采用名义值，
- * battery_mv只作近似诊断；欠压保护直接比较ADC原始计数。
+ * PC3按控制板100 kΩ/10 kΩ名义分压设计。2026-08-27使用整车
+ * 主电源入口可调电源实测10.85～12.60 V，稳态ADC中位数为
+ * 1229～1429 counts。过原点拟合为113.323 counts/V，等效分压
+ * 倍率10.950:1。battery_mv用于静态诊断；欠压保护仍直接比较
+ * ADC原始计数，避免整数毫伏换算影响安全边界。
  */
 #define BATTERY_MONITOR_CALIBRATED             1U
 #define BATTERY_MONITOR_ADC_REFERENCE_MV    3300U
 #define BATTERY_MONITOR_ADC_FULL_SCALE      4095U
-#define BATTERY_MONITOR_DIVIDER_NUMERATOR     11U
-#define BATTERY_MONITOR_DIVIDER_DENOMINATOR    1U
-/* 10.8 V * 4095 / (3.3 V * 11) = 1218 counts（向下取整）。 */
-#define BATTERY_MONITOR_LOW_THRESHOLD_RAW    1218U
-/* 1800 counts约等于15.95 V；3S不应达到，视为采样链路故障。 */
+#define BATTERY_MONITOR_DIVIDER_NUMERATOR   1095U
+#define BATTERY_MONITOR_DIVIDER_DENOMINATOR  100U
+/* 实测3S 10.50 V（3.50 V/节）对应约1190 counts。 */
+#define BATTERY_MONITOR_LOW_THRESHOLD_RAW    1190U
+/* 标定换算下1800 counts约等于15.88 V；3S不应达到。 */
 #define BATTERY_MONITOR_MAX_PLAUSIBLE_RAW    1800U
 #define BATTERY_MONITOR_LOW_CONFIRM_MS        500U
 #define BATTERY_MONITOR_SAMPLE_PERIOD_MS       50U

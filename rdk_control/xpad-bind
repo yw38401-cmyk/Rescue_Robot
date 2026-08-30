@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 现场2.4 GHz接收器的Xbox接口符合xpad的ff/5d/01布局，但RDK当前
+# 6.1.83内核的静态设备表没有3537:1098。只注册这个精确VID/PID；
+# 接收器的键盘HID接口仍继续由usbhid管理。
+readonly XPAD_VENDOR_ID="3537"
+readonly XPAD_PRODUCT_ID="1098"
+readonly XPAD_NEW_ID="/sys/bus/usb/drivers/xpad/new_id"
+
+/sbin/modprobe xpad
+
+if compgen -G '/dev/input/js*' >/dev/null; then
+  exit 0
+fi
+
+# 同一动态ID已注册时内核可能返回EEXIST；最终以js设备是否出现为准。
+if ! printf '%s %s\n' "$XPAD_VENDOR_ID" "$XPAD_PRODUCT_ID" > "$XPAD_NEW_ID"; then
+  true
+fi
+
+for _attempt in $(seq 1 20); do
+  if compgen -G '/dev/input/js*' >/dev/null; then
+    exit 0
+  fi
+  sleep 0.1
+done
+
+echo "xpad did not create /dev/input/js* for ${XPAD_VENDOR_ID}:${XPAD_PRODUCT_ID}" >&2
+exit 1

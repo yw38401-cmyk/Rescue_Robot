@@ -1,4 +1,4 @@
-"""Rescue Robot UART4 V1 frame helpers shared by the RDK gateway."""
+"""Rescue Robot V1 frame helpers shared by the RDK control-link gateway."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ MESSAGE_START_REQUEST = 0x83
 MESSAGE_ODOMETRY = 0x84
 MESSAGE_FAULT_EVENT = 0x85
 MESSAGE_DIAGNOSTICS = 0x86
+MESSAGE_CONTROL_DEBUG = 0x87
 MESSAGE_ACK_NACK = 0x8F
 
 
@@ -138,11 +139,20 @@ def parse_frame(frame: bytes) -> dict[str, int | str]:
                       state_before_fault=state, severity=severity)
     elif message_id == MESSAGE_DIAGNOSTICS:
         raw_adc, battery_state, calibrated = struct.unpack("<HBB", payload[:4])
-        if payload[4:] != b"\0\0\0\0" or calibrated not in (0, 1):
-            raise ValueError("DIAGNOSTICS reserved/calibrated fields invalid")
+        if calibrated not in (0, 1):
+            raise ValueError("DIAGNOSTICS calibrated field invalid")
         result.update(type="diagnostics", battery_adc_raw=raw_adc,
                       battery_state=battery_state,
-                      battery_calibrated=calibrated)
+                      battery_calibrated=calibrated,
+                      heartbeat_age_10ms=int.from_bytes(payload[4:6], "little"),
+                      remote_control_ready=payload[6],
+                      heartbeat_seen=payload[7])
+    elif message_id == MESSAGE_CONTROL_DEBUG:
+        left_target, right_target, left_pwm, right_pwm = struct.unpack(
+            "<hhHH", payload)
+        result.update(type="control_debug", left_target_x100=left_target,
+                      right_target_x100=right_target, left_pwm=left_pwm,
+                      right_pwm=right_pwm)
     elif message_id == MESSAGE_ACK_NACK:
         acked_id, acked_sequence, ack_result, detail = struct.unpack(
             "<BBBB", payload[:4])

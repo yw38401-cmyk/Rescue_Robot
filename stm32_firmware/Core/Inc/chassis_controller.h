@@ -95,7 +95,7 @@ bool ChassisController_StartDistance(int32_t distance_mm,
                                      uint32_t timeout_ms);
 
 /**
- * 正式V1连续速度接口。非零线速度范围-300..3000mm/s，角速度范围
+ * 正式V1连续速度接口。非零线速度范围-800..3000mm/s，角速度范围
  * -600..600 ddeg/s（实测60°/s基线）；禁止原地转。零/零为受控停车。
  */
 bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,

@@ -88,11 +88,13 @@ extern uint32_t mock_tim2_instance;
 extern uint32_t mock_tim3_instance;
 extern uint32_t mock_tim5_instance;
 extern uint32_t mock_tim8_instance;
+extern uint32_t mock_tim6_instance;
 #define TIM1 ((void *)&mock_tim1_instance)
 #define TIM2 ((void *)&mock_tim2_instance)
 #define TIM3 ((void *)&mock_tim3_instance)
 #define TIM5 ((void *)&mock_tim5_instance)
 #define TIM8 ((void *)&mock_tim8_instance)
+#define TIM6 ((void *)&mock_tim6_instance)
 
 uint32_t HAL_GetTick(void);
 GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint16_t pin);
@@ -134,10 +136,13 @@ HAL_StatusTypeDef HAL_TIM_PWM_Start(TIM_HandleTypeDef *timer,
                                     uint32_t channel);
 HAL_StatusTypeDef HAL_TIM_Encoder_Start(TIM_HandleTypeDef *timer,
                                         uint32_t channel);
+HAL_StatusTypeDef HAL_TIM_Base_Start_IT(TIM_HandleTypeDef *timer);
+HAL_StatusTypeDef HAL_TIM_Base_Stop_IT(TIM_HandleTypeDef *timer);
 
 #define __HAL_TIM_SET_COMPARE(timer, channel, value) \
   MockHal_SetCompare((timer), (channel), (value))
 #define __HAL_TIM_SET_COUNTER(timer, value) ((timer)->counter = (value))
+#define __HAL_TIM_SET_AUTORELOAD(timer, value) ((void)(timer), (void)(value))
 #define __HAL_TIM_GET_COUNTER(timer) ((timer)->counter)
 #define __HAL_GPIO_EXTI_CLEAR_IT(pins) ((void)(pins))
 
