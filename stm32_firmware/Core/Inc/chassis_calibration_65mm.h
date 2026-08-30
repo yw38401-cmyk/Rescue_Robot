@@ -58,7 +58,7 @@
 #define CHASSIS65_IMPACT_PWM_LIMIT               1049U
 /* 直行高速语义目标；约3000 mm/s时前馈进入PWM1049饱和区。 */
 #define CHASSIS65_REMOTE_FORWARD_MAX_MM_S         3000U
-#define CHASSIS65_REMOTE_REVERSE_MAX_MM_S          300U
+#define CHASSIS65_REMOTE_REVERSE_MAX_MM_S          800U
 #define CHASSIS65_REMOTE_NORMAL_MAX_MM_S           300U
 
 #define CHASSIS65_SCURVE_MAX_ACCELERATION          60.0f
@@ -89,6 +89,20 @@
 #define CHASSIS65_TURN_OUTER_MAX_SPEED_COUNTS       80.0f
 #define CHASSIS65_TURN_INNER_SPEED_COUNTS            6.0f
 #define CHASSIS65_TURN_INNER_RATIO                    0.075f
+#define CHASSIS65_TURN_ANCHOR_COMMAND_RATIO           (6.0f / 66.0f)
+#define CHASSIS65_TURN_LEFT_ANCHOR_RADIUS_CM          42.255f
+#define CHASSIS65_TURN_LEFT_EFFECTIVE_TRACK_CM        33.769344f
+#define CHASSIS65_TURN_LEFT_ACTUAL_RATIO               0.42899f
+#define CHASSIS65_TURN_RIGHT_ANCHOR_RADIUS_CM         42.085f
+#define CHASSIS65_TURN_RIGHT_EFFECTIVE_TRACK_CM       31.721943f
+#define CHASSIS65_TURN_RIGHT_ACTUAL_RATIO              0.45256f
+/* Mode120～122倒车组合实测：半径cm -> 命令内/外轮比。 */
+#define CHASSIS65_REVERSE_RADIUS_1_CM                  40.125f
+#define CHASSIS65_REVERSE_RATIO_1                      (6.0f / 66.0f)
+#define CHASSIS65_REVERSE_RADIUS_2_CM                  57.750f
+#define CHASSIS65_REVERSE_RATIO_2                       0.322f
+#define CHASSIS65_REVERSE_RADIUS_3_CM                  85.800f
+#define CHASSIS65_REVERSE_RATIO_3                       0.460f
 #define CHASSIS65_TURN_YAW_FF_PER_DPS                0.70f
 #define CHASSIS65_TURN_YAW_RATE_KP                    0.4f
 #define CHASSIS65_TURN_YAW_RATE_KI                    0.2f

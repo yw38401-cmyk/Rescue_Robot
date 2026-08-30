@@ -12,6 +12,20 @@
 #include "yaw_angle_controller.h"
 #include "yaw_rate_controller.h"
 
+/*
+ * 本模块是底盘的实时执行层，数据流如下：
+ *
+ *  语义动作(mm、mm/s、角度、角速度)
+ *      -> 距离/S形规划器生成每个20 ms周期的基础目标
+ *      -> 航向角环生成目标角速度
+ *      -> 角速度环生成左右轮目标差
+ *      -> 四个轮速PI在逐轮前馈上追加闭环修正
+ *      -> TIM PWM和方向GPIO驱动四个电机
+ *
+ * 所有“counts”速度均表示一个控制采样周期内的编码器计数，而不是
+ * counts/s。角度统一使用mdeg（毫度），角速度使用mdps（毫度/秒）。
+ * 物理参数和实车冻结参数只从chassis_calibration_65mm.h取得。
+ */
 #define CHASSIS_SAMPLE_MS                    CHASSIS65_CONTROL_PERIOD_MS
 #define CHASSIS_STALL_WINDOW_MS             CHASSIS65_STALL_WINDOW_MS
 #define CHASSIS_MIN_PROGRESS_PERCENT        CHASSIS65_STALL_MIN_PROGRESS_PERCENT
@@ -43,6 +57,7 @@ static YawAngleController yaw_angle_controller;
 static volatile int32_t encoder_count[CHASSIS_WHEEL_COUNT];
 static volatile uint32_t invalid_m1;
 static volatile uint32_t invalid_m3;
+volatile uint32_t g_chassis_velocity_zero_command_count;
 static volatile uint8_t m1_previous_ab;
 static volatile uint8_t m3_previous_ab;
 static volatile bool software_encoders_ready;
@@ -88,8 +103,20 @@ static const SCurveVelocityProfileConfig velocity_profile_config =
   CHASSIS65_SCURVE_MAX_JERK
 };
 
-/* 四轮顺序固定为M1左后、M2右后、M3左前、M4右前。 */
+/*
+ * 所有四元素数组的下标顺序固定为：
+ *   [0] M1左后，[1] M2右后，[2] M3左前，[3] M4右前。
+ *
+ * 由于电机镜像安装，整车向前时左侧编码器原始计数递减、右侧递增。
+ * forward_sign把原始计数统一为“车轮沿当前前进方向滚动时为正”。
+ */
 static const int8_t forward_sign[CHASSIS_WHEEL_COUNT] = {-1, 1, -1, 1};
+
+/*
+ * M1、M3没有使用定时器编码器模式，而由A/B双边沿EXTI软件四倍频。
+ * 表下标是(previous_AB << 2) | current_AB，表值为本次增量：
+ * 例如00->01的下标为1、增量-1；00->11跨越两个状态，记为非法0。
+ */
 static const int8_t quadrature_delta[16] =
 {
    0, -1,  1,  0,
@@ -100,6 +127,7 @@ static const int8_t quadrature_delta[16] =
 
 static uint8_t ReadAb(GPIO_TypeDef *port, uint16_t pin_a, uint16_t pin_b)
 {
+  /* 一次读取GPIOx->IDR，避免A、B分两次读取时被边沿打断而拼出假状态。 */
   uint32_t idr = port->IDR;
   uint8_t state = 0U;
   if ((idr & pin_a) != 0U)
@@ -129,6 +157,7 @@ static void DecodeEncoder(volatile uint8_t *previous,
   step = quadrature_delta[transition];
   if (step == 0)
   {
+    /* 状态已经变化却没有合法相邻步进，通常表示漏边沿或信号干扰。 */
     ++(*invalid);
   }
   else
@@ -140,6 +169,10 @@ static void DecodeEncoder(volatile uint8_t *previous,
 
 void ChassisController_OnEncoderEdge(uint16_t pin)
 {
+  /*
+   * 本函数在HAL_GPIO_EXTI_Callback中运行。这里只读GPIO并累计计数，
+   * 不做速度计算、PID、日志或延时，保证编码器中断尽快返回。
+   */
   if (!software_encoders_ready)
   {
     return;
@@ -162,6 +195,7 @@ void ChassisController_OnEncoderEdge(uint16_t pin)
 
 static uint16_t LimitPwm(float value)
 {
+  /* 最终执行器限幅：无论前馈或PI输出多大，都不能越过当前模式上限。 */
   if (value <= 0.0f)
   {
     return 0U;
@@ -175,6 +209,10 @@ static uint16_t LimitPwm(float value)
 
 static void WritePwm(unsigned int index, uint16_t pwm)
 {
+  /*
+   * PWM硬件映射：M1=TIM5_CH1，M2=TIM2_CH1，
+   * M3=TIM3_CH1，M4=TIM3_CH4。这里只写占空比较值，不改变方向GPIO。
+   */
   static TIM_HandleTypeDef *const timer[CHASSIS_WHEEL_COUNT] =
       {&htim5, &htim2, &htim3, &htim3};
   static const uint32_t channel[CHASSIS_WHEEL_COUNT] =
@@ -190,6 +228,10 @@ static void WritePwm(unsigned int index, uint16_t pwm)
 
 static void StopOutputs(void)
 {
+  /*
+   * 安全停车分两层：先把四路PWM比较值清零并清空PI积分，再把八个
+   * 方向脚全部拉低。这样故障、复位或模式退出后不会保留旧方向/积分。
+   */
   unsigned int index;
   for (index = 0U; index < CHASSIS_WHEEL_COUNT; ++index)
   {
@@ -234,6 +276,7 @@ static void SetReverseDirections(void)
 
 static void SetLeftRightTargets(float left, float right)
 {
+  /* 同侧前后轮使用相同目标；逐轮误差仍由各自的速度PI分别修正。 */
   target_count[0] = left;
   target_count[1] = right;
   target_count[2] = left;
@@ -242,6 +285,11 @@ static void SetLeftRightTargets(float left, float right)
 
 static void UpdateHardwareEncoders(void)
 {
+  /*
+   * M2使用TIM8、M4使用TIM1的16位硬件正交计数器。
+   * 差值先按16位完成模2^16减法，再转int16_t恢复有符号增量，因而在
+   * 单个控制周期增量不超过32767时可以自然跨越0/65535回绕点。
+   */
   uint16_t m2_now = (uint16_t)__HAL_TIM_GET_COUNTER(&htim8);
   uint16_t m4_now = (uint16_t)__HAL_TIM_GET_COUNTER(&htim1);
   encoder_count[1] += (int32_t)(int16_t)(m2_now - m2_counter);
@@ -272,6 +320,7 @@ static bool SnapshotFreshImu(uint32_t now,
   OnboardImuTestState state;
   bool sample_valid;
 
+  /* IMU任务会更新多个相关字段；临界区保证状态、时间戳和数值同批读取。 */
   __disable_irq();
   state = g_onboard_imu_test_state;
   sample_valid = g_onboard_imu_test_sample.valid;
@@ -287,6 +336,7 @@ static bool SnapshotFreshImu(uint32_t now,
 
 static void Finish(ChassisState state)
 {
+  /* 所有正常完成与故障退出都汇合到这里，保证最终动作一定是停车。 */
   if (motion_direction != MOTOR_FEEDFORWARD_STOP)
   {
     last_nonzero_direction = motion_direction;
@@ -306,6 +356,7 @@ static void PrepareRun(uint32_t now)
   unsigned int index;
   int32_t encoder_snapshot[CHASSIS_WHEEL_COUNT];
 
+  /* 每个新动作从确定的零PWM状态开始，再设置方向，避免带PWM换方向。 */
   StopOutputs();
   if (motion_direction == MOTOR_FEEDFORWARD_REVERSE)
   {
@@ -315,6 +366,7 @@ static void PrepareRun(uint32_t now)
   {
     SetForwardDirections();
   }
+  /* 硬件编码器清零；软件编码器保持累计值并以快照作为本次动作基准。 */
   __HAL_TIM_SET_COUNTER(&htim8, 0U);
   __HAL_TIM_SET_COUNTER(&htim1, 0U);
   m2_counter = 0U;
@@ -336,6 +388,7 @@ static void PrepareRun(uint32_t now)
     float correction_limit = ((chassis_mode ==
         CHASSIS_MODE_RELATIVE_ROLLING_TURN) || measured_velocity_turn) ?
         CHASSIS65_TURN_CORRECTION_LIMIT : CHASSIS_SPEED_CORRECTION_LIMIT;
+    /* 转向允许更大的逐轮修正范围，直行则使用较保守的常规范围。 */
     PidController_Init(&speed_pid[index],
                        CHASSIS_SPEED_KP,
                        CHASSIS_SPEED_KI,
@@ -351,6 +404,7 @@ static void PrepareRun(uint32_t now)
                               &speed_estimator_config);
     if (target_count[index] > 0.1f)
     {
+      /* 先给实测前馈，首个闭环周期再由PI补偿负载和轮间差异。 */
       WritePwm(index, MotorFeedforward_Calculate(
           (uint8_t)index,
           motion_direction,
@@ -363,6 +417,11 @@ static void PrepareRun(uint32_t now)
 
 static void ConfigureVelocityYawControllers(bool measured_turn)
 {
+  /*
+   * 直行时，航向角环把相对航向拉回0；其输出是目标角速度。
+   * 随后角速度环根据陀螺仪实测值生成左右轮目标计数差。
+   * 主动滚动转向使用单独实测参数，避免与小幅直行修正共用增益。
+   */
   yaw_started_mdeg = control_yaw_mdeg;
   relative_yaw_mdeg = 0L;
   target_yaw_mdeg = 0L;
@@ -395,8 +454,125 @@ static void ConfigureVelocityYawControllers(bool measured_turn)
   }
 }
 
+static float Interpolate(float value,
+                         float input_low,
+                         float input_high,
+                         float output_low,
+                         float output_high)
+{
+  /* 在两个实车标定锚点之间做线性插值，不在这里猜测新机械参数。 */
+  float fraction = (value - input_low) / (input_high - input_low);
+  return output_low + fraction * (output_high - output_low);
+}
+
+static float CalculateForwardTurnRatio(float radius_cm, bool turns_left)
+{
+  /*
+   * 理想差速关系为v_inner/v_outer=(R-B/2)/(R+B/2)。滑移转向的
+   * 有效轮距B与静态几何轮距不同，因此先用左右转实测锚点校正，
+   * 再让大半径时的命令比平滑趋近1.0（直行）。
+   */
+  float anchor_radius;
+  float effective_track;
+  float anchor_actual_ratio;
+  float half_track;
+  float required_actual_ratio;
+  float command_ratio;
+
+  if (turns_left)
+  {
+    anchor_radius = CHASSIS65_TURN_LEFT_ANCHOR_RADIUS_CM;
+    effective_track = CHASSIS65_TURN_LEFT_EFFECTIVE_TRACK_CM;
+    anchor_actual_ratio = CHASSIS65_TURN_LEFT_ACTUAL_RATIO;
+  }
+  else
+  {
+    anchor_radius = CHASSIS65_TURN_RIGHT_ANCHOR_RADIUS_CM;
+    effective_track = CHASSIS65_TURN_RIGHT_EFFECTIVE_TRACK_CM;
+    anchor_actual_ratio = CHASSIS65_TURN_RIGHT_ACTUAL_RATIO;
+  }
+  if (radius_cm <= anchor_radius)
+  {
+    return CHASSIS65_TURN_ANCHOR_COMMAND_RATIO;
+  }
+
+  half_track = effective_track * 0.5f;
+  required_actual_ratio =
+      (radius_cm - half_track) / (radius_cm + half_track);
+  command_ratio = CHASSIS65_TURN_ANCHOR_COMMAND_RATIO +
+      (required_actual_ratio - anchor_actual_ratio) *
+      (1.0f - CHASSIS65_TURN_ANCHOR_COMMAND_RATIO) /
+      (1.0f - anchor_actual_ratio);
+  if (command_ratio < CHASSIS65_TURN_ANCHOR_COMMAND_RATIO)
+  {
+    command_ratio = CHASSIS65_TURN_ANCHOR_COMMAND_RATIO;
+  }
+  if (command_ratio > 1.0f) { command_ratio = 1.0f; }
+  return command_ratio;
+}
+
+static float CalculateReverseTurnRatio(float radius_cm)
+{
+  /* 倒车非线性更明显，直接在三个实测“半径-内外轮比”锚点间插值。 */
+  float command_ratio;
+
+  if (radius_cm <= CHASSIS65_REVERSE_RADIUS_1_CM)
+  {
+    return CHASSIS65_REVERSE_RATIO_1;
+  }
+  if (radius_cm <= CHASSIS65_REVERSE_RADIUS_2_CM)
+  {
+    return Interpolate(radius_cm,
+                       CHASSIS65_REVERSE_RADIUS_1_CM,
+                       CHASSIS65_REVERSE_RADIUS_2_CM,
+                       CHASSIS65_REVERSE_RATIO_1,
+                       CHASSIS65_REVERSE_RATIO_2);
+  }
+  if (radius_cm <= CHASSIS65_REVERSE_RADIUS_3_CM)
+  {
+    return Interpolate(radius_cm,
+                       CHASSIS65_REVERSE_RADIUS_2_CM,
+                       CHASSIS65_REVERSE_RADIUS_3_CM,
+                       CHASSIS65_REVERSE_RATIO_2,
+                       CHASSIS65_REVERSE_RATIO_3);
+  }
+
+  /* 最后一个实测点按曲率1/R平滑连接到直行极限比1.0。 */
+  command_ratio = 1.0f - (1.0f - CHASSIS65_REVERSE_RATIO_3) *
+      CHASSIS65_REVERSE_RADIUS_3_CM / radius_cm;
+  if (command_ratio > 1.0f) { command_ratio = 1.0f; }
+  return command_ratio;
+}
+
+static float CalculateVelocityTurnRatio(void)
+{
+  float absolute_rate_dps =
+      (float)velocity_requested_yaw_rate_mdps / 1000.0f;
+  float linear_mm_s;
+  float radius_cm;
+  bool turns_left = velocity_requested_yaw_rate_mdps > 0L;
+
+  if (absolute_rate_dps < 0.0f) { absolute_rate_dps = -absolute_rate_dps; }
+  if (absolute_rate_dps < 0.1f)
+  {
+    return 1.0f;
+  }
+  /* 把counts/采样周期还原成mm/s，再用R=v/omega得到请求转弯半径。 */
+  linear_mm_s = velocity_requested_target * 1000.0f /
+      (CHASSIS65_COUNTS_PER_MM * (float)CHASSIS_SAMPLE_MS);
+  /* R=v/omega；毫米换厘米，角速度由degree/s换成radian/s。 */
+  radius_cm = linear_mm_s * 5.72957795f / absolute_rate_dps;
+
+  if (motion_direction == MOTOR_FEEDFORWARD_REVERSE)
+  {
+    return CalculateReverseTurnRatio(radius_cm);
+  }
+  return CalculateForwardTurnRatio(radius_cm, turns_left);
+}
+
 static bool CommandMayStart(void)
 {
+  /* 新动作必须同时满足：上层安全许可、IMU新鲜、已初始化且当前空闲。 */
   uint32_t now = HAL_GetTick();
 
   if (!safety_permit)
@@ -419,6 +595,10 @@ static bool CommandMayStart(void)
 bool ChassisController_StartTimedHeadingHold(float target_counts_per_sample,
                                              uint32_t duration_ms)
 {
+  /*
+   * 有限时长直行：基础轮速固定，航向角目标固定为动作开始时的0相对角。
+   * 到时按正常完成退出，主要用于有人值守的底盘验证。
+   */
   uint32_t now = HAL_GetTick();
   if (!CommandMayStart() ||
       (target_counts_per_sample < 0.1f) ||
@@ -448,6 +628,10 @@ bool ChassisController_StartRelativeArcTurn(float base_counts_per_sample,
                                             int32_t requested_yaw_mdeg,
                                             uint32_t timeout_ms)
 {
+  /*
+   * 相对滚动转向：四轮保持同一机械滚动方向，不做原地反转。
+   * 角度环决定还需要多大角速度，角速度环再决定左右轮目标差。
+   */
   uint32_t now = HAL_GetTick();
   int32_t absolute_yaw = requested_yaw_mdeg;
   if (absolute_yaw < 0L)
@@ -494,6 +678,7 @@ bool ChassisController_StartDistance(int32_t distance_mm,
                                      uint16_t maximum_speed_mm_s,
                                      uint32_t timeout_ms)
 {
+  /* distance_mm的正负只决定方向；距离规划和完成判定使用绝对路程。 */
   uint32_t now = HAL_GetTick();
   uint32_t absolute_distance_mm;
   float cruise_counts;
@@ -519,6 +704,7 @@ bool ChassisController_StartDistance(int32_t distance_mm,
     return false;
   }
 
+  /* 使用实车冻结的9956 counts/2 m比例，并用+1000实现整数四舍五入。 */
   distance_target_counts = (int32_t)(
       ((uint64_t)absolute_distance_mm *
        (uint64_t)CHASSIS65_COUNTS_PER_2000MM + 1000ULL) / 2000ULL);
@@ -529,6 +715,7 @@ bool ChassisController_StartDistance(int32_t distance_mm,
   {
     slowdown_counts = distance_target_counts;
   }
+  /* 距离规划器管“距终点多远应跑多快”，S形规划器管速度变化是否平滑。 */
   DistanceProfileController_Init(&distance_profile,
       distance_target_counts,
       slowdown_counts,
@@ -572,9 +759,14 @@ bool ChassisController_StartDistance(int32_t distance_mm,
 bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
                                           int16_t angular_ddeg_s)
 {
+  /*
+   * 连续速度接口使用车体语义单位：linear_mm_s和0.1 degree/s。
+   * 正式接口禁止v=0而omega!=0，因此这里不会产生原地旋转命令。
+   */
   uint32_t now = HAL_GetTick();
   MotorFeedforwardDirection requested_direction;
   float requested_counts;
+  uint16_t requested_speed_mm_s;
   bool requested_measured_turn = angular_ddeg_s != 0;
 
   if ((linear_mm_s < -(int16_t)CHASSIS65_REMOTE_REVERSE_MAX_MM_S) ||
@@ -589,6 +781,7 @@ bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
     if ((chassis_state == CHASSIS_STATE_RUNNING) &&
         (chassis_mode == CHASSIS_MODE_VELOCITY))
     {
+      ++g_chassis_velocity_zero_command_count;
       /* 有人遥控采用死手停车：零速帧到达后当周期四PWM清零。 */
       Finish(CHASSIS_STATE_COMPLETE);
       return true;
@@ -602,7 +795,10 @@ bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
 
   requested_direction = (linear_mm_s < 0) ?
       MOTOR_FEEDFORWARD_REVERSE : MOTOR_FEEDFORWARD_FORWARD;
-  requested_counts = (float)((linear_mm_s < 0) ? -linear_mm_s : linear_mm_s) *
+  requested_speed_mm_s = (uint16_t)((linear_mm_s < 0) ?
+      -linear_mm_s : linear_mm_s);
+  /* mm/s * counts/mm * s/周期 = counts/控制周期。 */
+  requested_counts = (float)requested_speed_mm_s *
       CHASSIS65_COUNTS_PER_MM * ((float)CHASSIS_SAMPLE_MS / 1000.0f);
 
   if ((chassis_state == CHASSIS_STATE_RUNNING) &&
@@ -611,6 +807,7 @@ bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
     bool was_measured_turn = velocity_requested_yaw_rate_mdps != 0L;
     if (requested_direction != motion_direction)
     {
+      /* 运动中禁止直接反接方向脚：先停车，等待上层在死区后重发。 */
       Finish(CHASSIS_STATE_COMPLETE);
       return false;
     }
@@ -621,8 +818,9 @@ bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
     velocity_requested_target = requested_counts;
     current_pwm_limit = requested_measured_turn ?
         CHASSIS65_TURN_PWM_LIMIT :
-        ((linear_mm_s > (int16_t)CHASSIS65_REMOTE_NORMAL_MAX_MM_S) ?
-        CHASSIS65_IMPACT_PWM_LIMIT : CHASSIS65_NORMAL_PWM_LIMIT);
+        ((requested_speed_mm_s > CHASSIS65_REMOTE_NORMAL_MAX_MM_S) ?
+        /* 高速直行使用已标定的越障PWM，避免1049上限让速度环大幅过冲。 */
+        CHASSIS65_OBSTACLE_PWM : CHASSIS65_NORMAL_PWM_LIMIT);
     velocity_stop_requested = false;
     velocity_requested_yaw_rate_mdps = (int32_t)angular_ddeg_s * 100L;
     return true;
@@ -633,6 +831,7 @@ bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
       ((uint32_t)(now - last_direction_stop_ms) <
        CHASSIS65_DIRECTION_SETTLE_MS))
   {
+    /* 电机和H桥需要完整的零PWM换向静置时间。 */
     return false;
   }
 
@@ -640,8 +839,9 @@ bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
   motion_direction = requested_direction;
   current_pwm_limit = requested_measured_turn ?
       CHASSIS65_TURN_PWM_LIMIT :
-      ((linear_mm_s > (int16_t)CHASSIS65_REMOTE_NORMAL_MAX_MM_S) ?
-      CHASSIS65_IMPACT_PWM_LIMIT : CHASSIS65_NORMAL_PWM_LIMIT);
+      ((requested_speed_mm_s > CHASSIS65_REMOTE_NORMAL_MAX_MM_S) ?
+      /* 高速直行使用已标定的越障PWM，避免1049上限让速度环大幅过冲。 */
+      CHASSIS65_OBSTACLE_PWM : CHASSIS65_NORMAL_PWM_LIMIT);
   run_limit_ms = 0xFFFFFFFFU;
   velocity_requested_target = requested_counts;
   velocity_stop_requested = false;
@@ -664,6 +864,7 @@ static bool UpdateTargets(uint32_t dt_ms)
   float maximum_difference;
   bool measured_rolling_turn;
 
+  /* 所有动作只使用相对航向，机器人上电时不要求知道绝对朝向。 */
   relative_yaw_mdeg = control_yaw_mdeg - yaw_started_mdeg;
   if (chassis_mode == CHASSIS_MODE_VELOCITY)
   {
@@ -704,6 +905,10 @@ static bool UpdateTargets(uint32_t dt_ms)
   {
     feedforward = 0.0f;
   }
+  /*
+   * 级联控制：角度环给requested_rate；角速度环把“目标-实测角速度”
+   * 转成左右轮counts差difference。滚动转向另叠加实测角速度前馈。
+   */
   YawRateController_SetTarget(&yaw_rate_controller,
                               (float)requested_rate_mdps / 1000.0f,
                               feedforward);
@@ -718,7 +923,9 @@ static bool UpdateTargets(uint32_t dt_ms)
   {
     float outer_target = difference;
     float inner_target;
+    float inner_ratio = CHASSIS65_TURN_INNER_RATIO;
 
+    /* 转向控制器输出的绝对值作为外轮速度，内轮由实测半径映射得到。 */
     if (outer_target < 0.0f) { outer_target = -outer_target; }
     if (outer_target < CHASSIS65_TURN_OUTER_MIN_SPEED_COUNTS)
     {
@@ -728,7 +935,11 @@ static bool UpdateTargets(uint32_t dt_ms)
     {
       outer_target = CHASSIS65_TURN_OUTER_MAX_SPEED_COUNTS;
     }
-    inner_target = outer_target * CHASSIS65_TURN_INNER_RATIO;
+    if (chassis_mode == CHASSIS_MODE_VELOCITY)
+    {
+      inner_ratio = CalculateVelocityTurnRatio();
+    }
+    inner_target = outer_target * inner_ratio;
     if (inner_target < CHASSIS65_TURN_INNER_SPEED_COUNTS)
     {
       inner_target = CHASSIS65_TURN_INNER_SPEED_COUNTS;
@@ -750,6 +961,7 @@ static bool UpdateTargets(uint32_t dt_ms)
     return true;
   }
 
+  /* 直行修正也必须保留最低内轮速度，防止航向环把某侧压到堵转区。 */
   maximum_difference = arc_base_target - CHASSIS65_TURN_INNER_SPEED_COUNTS;
   if ((chassis_mode == CHASSIS_MODE_RELATIVE_ROLLING_TURN) &&
       (maximum_difference <= 0.0f))
@@ -779,6 +991,10 @@ static void UpdateDistanceTarget(uint32_t now,
   unsigned int index;
   float requested_speed;
 
+  /*
+   * 四轮原始符号先由forward_sign统一，再按倒车方向翻转，最后取平均。
+   * 单轮反向打滑不允许抵消其他轮的正向路程，因此负进展钳为0。
+   */
   for (index = 0U; index < CHASSIS_WHEEL_COUNT; ++index)
   {
     int32_t delta = encoder_snapshot[index] - distance_start[index];
@@ -797,6 +1013,7 @@ static void UpdateDistanceTarget(uint32_t now,
   if ((motion_direction == MOTOR_FEEDFORWARD_REVERSE) &&
       (distance_remaining_counts < CHASSIS65_REVERSE_HEADING_RETURN_COUNTS))
   {
+    /* 倒车临近终点时把经验航向偏置线性收回0，避免停车后残留偏角。 */
     target_yaw_mdeg = (int32_t)(
         ((int64_t)CHASSIS65_REVERSE_HEADING_MDEG *
          (int64_t)distance_remaining_counts) /
@@ -817,6 +1034,7 @@ static void UpdateControl(uint32_t now)
   unsigned int index;
   int32_t encoder_snapshot[CHASSIS_WHEEL_COUNT];
 
+  /* 主循环可高频调用，但闭环只在达到冻结采样周期后执行一次。 */
   if (dt_ms < CHASSIS_SAMPLE_MS)
   {
     return;
@@ -838,6 +1056,10 @@ static void UpdateControl(uint32_t now)
     return;
   }
 
+  /*
+   * 每轮执行链：编码器增量 -> 统一正方向 -> 混合测速 -> PI修正
+   * -> 逐轮前馈 + PI -> PWM限幅。前馈承担主要输出，PI只修正误差。
+   */
   for (index = 0U; index < CHASSIS_WHEEL_COUNT; ++index)
   {
     int32_t raw_delta = encoder_snapshot[index] - previous_count[index];
@@ -879,6 +1101,11 @@ static void UpdateControl(uint32_t now)
 
 static bool CheckStall(uint32_t now)
 {
+  /*
+   * 堵转不是看瞬时速度，而是在时间窗内比较“实际正向累计计数”和
+   * “目标计数×周期数×最低完成百分比”。遥控模式因频繁变速使用独立
+   * 时间窗和最低计数地板；任何一个受驱动车轮不足即锁定对应故障。
+   */
   static const ChassisState stall_state[CHASSIS_WHEEL_COUNT] =
   {
     CHASSIS_STATE_M1_STALL,
@@ -933,6 +1160,7 @@ HAL_StatusTypeDef ChassisController_Init(void)
 {
   unsigned int index;
 
+  /* 上电先撤销运动许可；初始化成功也不会自动让电机运动。 */
   safety_permit = false;
   motion_direction = MOTOR_FEEDFORWARD_STOP;
   current_pwm_limit = CHASSIS65_NORMAL_PWM_LIMIT;
@@ -952,6 +1180,7 @@ HAL_StatusTypeDef ChassisController_Init(void)
   chassis_mode = CHASSIS_MODE_STOPPED;
   invalid_m1 = 0U;
   invalid_m3 = 0U;
+  g_chassis_velocity_zero_command_count = 0U;
   SetLeftRightTargets(0.0f, 0.0f);
   for (index = 0U; index < CHASSIS_WHEEL_COUNT; ++index)
   {
@@ -969,6 +1198,7 @@ HAL_StatusTypeDef ChassisController_Init(void)
   }
   StopOutputs();
 
+  /* 防止Keil工程或CubeMX映射错误：句柄与预期定时器不符就拒绝启动。 */
   if ((htim5.Instance != TIM5) || (htim2.Instance != TIM2) ||
       (htim3.Instance != TIM3) || (htim8.Instance != TIM8) ||
       (htim1.Instance != TIM1))
@@ -976,6 +1206,7 @@ HAL_StatusTypeDef ChassisController_Init(void)
     chassis_state = CHASSIS_STATE_INIT_FAULT;
     return HAL_ERROR;
   }
+  /* PWM和硬件编码器任一启动失败都保持四轮停车并返回初始化故障。 */
   if ((HAL_TIM_PWM_Start(&htim5, TIM_CHANNEL_1) != HAL_OK) ||
       (HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1) != HAL_OK) ||
       (HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1) != HAL_OK) ||
@@ -992,6 +1223,7 @@ HAL_StatusTypeDef ChassisController_Init(void)
   __HAL_TIM_SET_COUNTER(&htim1, 0U);
   m2_counter = 0U;
   m4_counter = 0U;
+  /* 清掉上电残留EXTI标志，并先读取AB初态，再开放软件编码器计数。 */
   __HAL_GPIO_EXTI_CLEAR_IT(ENC1_A_Pin | ENC1_B_Pin);
   __HAL_GPIO_EXTI_CLEAR_IT(ENC3_A_Pin | ENC3_B_Pin);
   m1_previous_ab = ReadAb(ENC1_A_GPIO_Port, ENC1_A_Pin, ENC1_B_Pin);
@@ -1003,6 +1235,7 @@ HAL_StatusTypeDef ChassisController_Init(void)
 
 void ChassisController_SetSafetyPermit(bool permitted)
 {
+  /* 许可只能由整车安全层授予；运行中一旦撤销必须当周期停车。 */
   safety_permit = permitted;
   if (!permitted && (chassis_state == CHASSIS_STATE_RUNNING))
   {
@@ -1015,6 +1248,10 @@ void ChassisController_Task(void)
   uint32_t now;
   uint32_t elapsed;
 
+  /*
+   * 安全检查顺序有意早于闭环输出：运行状态 -> 本地许可 -> IMU新鲜度
+   * -> 控制更新 -> 堵转 -> 动作完成/超时。任一失败都经Finish停车。
+   */
   if (chassis_state != CHASSIS_STATE_RUNNING)
   {
     return;
@@ -1073,6 +1310,7 @@ void ChassisController_Task(void)
 
 void ChassisController_EmergencyStop(void)
 {
+  /* 急停不等待下一个20 ms控制周期，立即撤销许可并直接清硬件输出。 */
   safety_permit = false;
   StopOutputs();
   if (chassis_state != CHASSIS_STATE_INIT_FAULT)
@@ -1095,6 +1333,7 @@ void ChassisController_GetStatus(ChassisStatus *status)
   status->mode = chassis_mode;
   status->elapsed_ms = (chassis_state == CHASSIS_STATE_RUNNING) ?
       (uint32_t)(HAL_GetTick() - run_started_ms) : 0U;
+  /* 遥测也使用一致快照，避免同一帧中四轮数据来自不同中断时刻。 */
   SnapshotEncoderCounts(encoder_snapshot);
   for (index = 0U; index < CHASSIS_WHEEL_COUNT; ++index)
   {
