@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single UART4 owner and safe control-lease gateway for all RDK modes."""
+"""Single USB CDC owner and safe control-lease gateway for all RDK modes."""
 
 from __future__ import annotations
 
@@ -25,15 +25,19 @@ from protocol import (
     velocity_frame,
 )
 
-HEARTBEAT_PERIOD_S = 0.10
+# STM32 的400 ms心跳安全窗口不变；提高发送频率，降低单次UART干扰造成
+# 连续丢失心跳的概率。运动帧仍按20 ms发送。
+HEARTBEAT_PERIOD_S = 0.05
 MOTION_PERIOD_S = 0.02
 CONTROLLER_TIMEOUT_S = 0.15
 MAX_JSON_LINE_BYTES = 4096
 FORWARD_LIMIT_MM_S = 3000
-REVERSE_LIMIT_MM_S = 300
+REVERSE_LIMIT_MM_S = 800
 ANGULAR_LIMIT_DDEG_S = 600
 ACTUATOR_MAX_DDEG = 2700
 ACTUATOR_MAX_RATE_DDEG_S = 600
+ACTUATOR_COMMISSION_MIN_DDEG = 1050
+ACTUATOR_COMMISSION_MAX_DDEG = 1620
 
 
 def encode_json(message: dict[str, Any]) -> bytes:
@@ -77,6 +81,9 @@ class GatewayState:
         self.angular_ddeg_s = 0
         self.motion_kind = "none"
         self.distance = None
+        self.pending_actuators.clear()
+        self.pending_actuators.append((1, 0, 0, 0))
+        self.pending_actuators.append((2, 0, 0, 0))
 
     def _check_sequence(self, message: dict[str, Any]) -> None:
         sequence = message.get("seq")
@@ -142,7 +149,30 @@ class GatewayState:
             return "distance"
 
         if message_type == "actuator":
-            raise ValueError("formal V1 actuator execution is not implemented")
+            actuator_id = self._read_int(message, "actuator_id")
+            control_mode = self._read_int(message, "control_mode")
+            target = self._read_int(message, "target_ddeg")
+            maximum_rate = self._read_int(message, "maximum_rate_ddeg_s")
+            if actuator_id not in (1, 2):
+                raise ValueError("actuator_id must be 1 or 2")
+            if control_mode == 0:
+                if target != 0 or maximum_rate != 0:
+                    raise ValueError("disabled actuator requires zero target/rate")
+            elif control_mode == 1:
+                chassis_moving = (
+                    self.motion_kind != "none" or
+                    self.linear_mm_s != 0 or self.angular_ddeg_s != 0)
+                if chassis_moving and self.active_mode != "gamepad":
+                    raise ValueError("park chassis before actuator motion")
+                if not ACTUATOR_COMMISSION_MIN_DDEG <= target <= ACTUATOR_COMMISSION_MAX_DDEG:
+                    raise ValueError("actuator target outside 105..162 degree commissioning range")
+                if not 10 <= maximum_rate <= ACTUATOR_MAX_RATE_DDEG_S:
+                    raise ValueError("actuator rate outside 1..60 degree/s")
+            else:
+                raise ValueError("unsupported actuator control mode")
+            self.pending_actuators.append((
+                actuator_id, control_mode, target, maximum_rate))
+            return "actuator"
 
         if message_type in ("cancel", "release"):
             self.linear_mm_s = 0
@@ -161,6 +191,9 @@ class GatewayState:
             self.distance = None
             self.pending_estop = (reason, detail)
             self.estopped = True
+            self.pending_actuators.clear()
+            self.pending_actuators.append((1, 0, 0, 0))
+            self.pending_actuators.append((2, 0, 0, 0))
             self.last_command_at = now
             return "estop"
 
@@ -201,14 +234,40 @@ class RobotGateway:
         self.latest_battery_raw = 0
         self.serial_rx_bytes = 0
         self.serial_valid_frames = 0
+        # 记录网关实际写入UART的数量，用于区分“网关未发”与“STM32未收”。
+        self.serial_tx_bytes = 0
+        self.heartbeat_tx_frames = 0
+        self.motion_tx_frames = 0
+        self.last_heartbeat_write_at: float | None = None
+        self.max_heartbeat_gap_ms = 0.0
+        self.max_serial_write_ms = 0.0
+        self.last_loop_at = self.started_at
+        self.max_loop_gap_ms = 0.0
+        self.motion_command_changes = 0
+        self.last_logged_motion_command: tuple[int, int, str] | None = None
+        self.last_logged_heartbeat_state: tuple[bool, bool, str | None, bool] | None = None
 
     def log(self, text: str) -> None:
-        timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        now = time.time()
+        timestamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+        timestamp += f".{int((now % 1.0) * 1000):03d}"
         with self.log_path.open("a", encoding="utf-8") as handle:
             handle.write(f"{timestamp} {text}\n")
 
-    def write_frame(self, frame: bytes) -> None:
-        self.uart.write(frame)
+    def write_frame(self, frame: bytes, *, drain: bool = False) -> None:
+        write_started_at = time.monotonic()
+        written = self.uart.write(frame)
+        if written is not None and written != len(frame):
+            raise OSError(
+                f"short serial write: expected={len(frame)} actual={written}")
+        if drain and hasattr(self.uart, "flush"):
+            # CDC ACM 的 write() 可能只把数据交给内核TTY队列。安全心跳需要
+            # tcdrain() 语义，确保本次调用返回前USB主机已完成实际下发。
+            self.uart.flush()
+        write_duration_ms = (time.monotonic() - write_started_at) * 1000.0
+        self.max_serial_write_ms = max(
+            self.max_serial_write_ms, write_duration_ms)
+        self.serial_tx_bytes += len(frame)
         self.sequence = (self.sequence + 1) & 0xFF
 
     def send_client(self, message: dict[str, Any]) -> bool:
@@ -369,18 +428,47 @@ class RobotGateway:
         if now >= self.next_heartbeat:
             uptime_ms = int((now - self.started_at) * 1000)
             ready = self.state.active_mode is not None and not self.state.estopped
-            remote_control = ready and self.state.active_mode == "remote"
+            # 有人值守调试模式绕过比赛PB3/PB4/PB5启动门；具体客户端仍
+            # 负责舵机/底盘隔离、显式运动许可和测试阶段安全检查。
+            remote_control = ready and self.state.active_mode in (
+                "remote", "gamepad", "servo-test", "chassis-test",
+                "imu-bump-test")
+            heartbeat_state = (
+                ready, remote_control, self.state.active_mode,
+                self.state.estopped)
+            if heartbeat_state != self.last_logged_heartbeat_state:
+                self.log(
+                    "heartbeat_state "
+                    f"ready={int(ready)} remote={int(remote_control)} "
+                    f"mode={self.state.active_mode or 'none'} "
+                    f"estopped={int(self.state.estopped)}")
+                self.last_logged_heartbeat_state = heartbeat_state
             self.write_frame(heartbeat_frame(
-                self.sequence, self.boot_id, uptime_ms, ready, remote_control))
+                self.sequence, self.boot_id, uptime_ms, ready, remote_control),
+                drain=True)
+            heartbeat_written_at = time.monotonic()
+            if self.last_heartbeat_write_at is not None:
+                heartbeat_gap_ms = (
+                    heartbeat_written_at - self.last_heartbeat_write_at) * 1000.0
+                self.max_heartbeat_gap_ms = max(
+                    self.max_heartbeat_gap_ms, heartbeat_gap_ms)
+            self.last_heartbeat_write_at = heartbeat_written_at
+            self.heartbeat_tx_frames += 1
             self.next_heartbeat = now + HEARTBEAT_PERIOD_S
 
         if now >= self.next_uart_diagnostic:
             self.log(
                 "uart_diag "
                 f"rx_bytes={self.serial_rx_bytes} "
+                f"tx_bytes={self.serial_tx_bytes} "
                 f"valid_frames={self.serial_valid_frames} "
+                f"heartbeat_tx={self.heartbeat_tx_frames} "
+                f"motion_tx={self.motion_tx_frames} "
                 f"invalid_frames={self.frame_parser.invalid_frames} "
-                f"buffered={len(self.frame_parser.buffer)}")
+                f"buffered={len(self.frame_parser.buffer)} "
+                f"max_loop_gap_ms={self.max_loop_gap_ms:.1f} "
+                f"max_write_ms={self.max_serial_write_ms:.1f} "
+                f"max_heartbeat_gap_ms={self.max_heartbeat_gap_ms:.1f}")
             self.next_uart_diagnostic = now + 2.0
 
         if self.state.pending_estop is not None:
@@ -394,6 +482,18 @@ class RobotGateway:
                 self.sequence, actuator_id, mode, target, rate))
 
         if now >= self.next_motion and not self.state.estopped:
+            motion_command = (
+                self.state.linear_mm_s,
+                self.state.angular_ddeg_s,
+                self.state.motion_kind)
+            if motion_command != self.last_logged_motion_command:
+                self.log(
+                    "motion_command "
+                    f"linear={motion_command[0]} "
+                    f"angular={motion_command[1]} "
+                    f"kind={motion_command[2]}")
+                self.last_logged_motion_command = motion_command
+                self.motion_command_changes += 1
             if self.state.motion_kind == "distance" and self.state.distance:
                 motion_id, distance_mm, maximum_speed = self.state.distance
                 self.write_frame(distance_frame(
@@ -402,12 +502,17 @@ class RobotGateway:
                 self.write_frame(velocity_frame(
                     self.sequence, self.state.linear_mm_s,
                     self.state.angular_ddeg_s))
+            self.motion_tx_frames += 1
             self.next_motion = now + MOTION_PERIOD_S
 
     def run(self) -> None:
         self.setup()
         try:
             while True:
+                loop_now = time.monotonic()
+                loop_gap_ms = (loop_now - self.last_loop_at) * 1000.0
+                self.max_loop_gap_ms = max(self.max_loop_gap_ms, loop_gap_ms)
+                self.last_loop_at = loop_now
                 for key, _ in self.selector.select(timeout=0.005):
                     if key.data == "server":
                         self.accept_client()
@@ -424,13 +529,13 @@ class RobotGateway:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Rescue Robot RDK UART gateway")
-    parser.add_argument("--serial-port", default="/dev/ttyS1")
+    parser = argparse.ArgumentParser(description="Rescue Robot RDK control-link gateway")
+    parser.add_argument("--serial-port", default="/dev/ttyACM0")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--socket", type=Path,
                         default=Path("/run/rescue-robot/control.sock"))
     parser.add_argument("--lock", type=Path,
-                        default=Path("/run/rescue-robot/uart4.lock"))
+                        default=Path("/run/rescue-robot/control-link.lock"))
     parser.add_argument("--log", type=Path,
                         default=Path("/home/sunrise/robot_gateway.log"))
     return parser.parse_args()
@@ -452,7 +557,7 @@ def main() -> int:
         try:
             fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise SystemExit("UART4 gateway lock is already held") from error
+            raise SystemExit("control-link gateway lock is already held") from error
         with serial.Serial(args.serial_port, args.baud, timeout=0.02,
                            write_timeout=0.2) as uart:
             RobotGateway(uart, args.socket, args.log).run()

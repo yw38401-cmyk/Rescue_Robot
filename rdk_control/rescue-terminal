@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROBOT_MODE="${ROBOT_MODE:-/usr/local/sbin/robot-mode}"
+CAMERA_SERVICE="${CAMERA_SERVICE:-rescue-triggered-depth-verify.service}"
+CAMERA_PORT="${CAMERA_PORT:-8086}"
+
+usage() {
+  cat <<'EOF'
+简单命令：
+  remote mode          进入电脑遥控模式
+  gamepad mode         进入RDK手柄模式
+  materials test       启动有人值守物资接近测试
+  chassis test         进入底盘隔离测试模式
+  servo test           进入舵机隔离测试模式
+  autonomous mode      尝试启动自主模式（未启用时安全拒绝）
+  open camera          启动视觉相机网页
+  close camera         关闭视觉相机网页
+  stop all             停止全部模式和相机
+  show status          查看服务状态
+  show logs            查看最近运行日志
+  restart gateway      停车后重启统一网关
+
+统一命令：
+  rescue remote        进入电脑遥控模式
+  rescue camera        启动视觉相机网页
+  rescue close camera  关闭视觉相机网页
+  rescue stop all      停止运动模式和视觉服务
+  rescue show status   查看网关、模式和视觉状态
+EOF
+}
+
+require_root() {
+  if [[ "$(id -u)" -ne 0 ]]; then
+    echo "该操作需要sudo；请使用已安装的短命令，或执行 sudo rescue ..." >&2
+    exit 1
+  fi
+}
+
+rdk_ip() {
+  hostname -I 2>/dev/null | awk '{print $1}'
+}
+
+start_remote() {
+  require_root
+  "$ROBOT_MODE" remote
+  local ip
+  ip="$(rdk_ip)"
+  echo "遥控模式已启动。Windows遥控程序连接：${ip:-<RDK-IP>}:8765"
+}
+
+start_mode() {
+  local mode="$1"
+  local display_name="$2"
+  require_root
+  "$ROBOT_MODE" "$mode"
+  echo "${display_name}已启动。"
+}
+
+start_camera() {
+  require_root
+  systemctl start "$CAMERA_SERVICE"
+  local attempt
+  for attempt in {1..40}; do
+    if curl -fsS --max-time 1 \
+        "http://127.0.0.1:${CAMERA_PORT}/safe-zone.json" >/dev/null 2>&1; then
+      local ip
+      ip="$(rdk_ip)"
+      echo "相机视觉已启动：http://${ip:-<RDK-IP>}:${CAMERA_PORT}"
+      echo "安全区接口：http://${ip:-<RDK-IP>}:${CAMERA_PORT}/safe-zone.json"
+      return 0
+    fi
+    if ! systemctl is-active --quiet "$CAMERA_SERVICE"; then
+      echo "相机视觉服务启动失败，最近日志如下：" >&2
+      journalctl -u "$CAMERA_SERVICE" -n 30 --no-pager >&2
+      return 1
+    fi
+    sleep 0.5
+  done
+  echo "相机服务仍在运行，但20秒内没有出现HTTP接口。" >&2
+  systemctl status "$CAMERA_SERVICE" --no-pager -l >&2 || true
+  return 1
+}
+
+close_camera() {
+  require_root
+  systemctl stop "$CAMERA_SERVICE"
+  echo "相机视觉已关闭。"
+}
+
+stop_all() {
+  require_root
+  "$ROBOT_MODE" stop
+  systemctl stop "$CAMERA_SERVICE"
+  echo "运动模式和相机视觉均已停止。"
+}
+
+show_status() {
+  echo "=== 控制网关 ==="
+  systemctl is-active robot-gateway.service || true
+  echo "=== 当前模式 ==="
+  local mode
+  for mode in remote gamepad materials-approach autonomous chassis-test servo-test; do
+    printf '%-20s ' "$mode"
+    systemctl is-active "robot-mode@${mode}.service" || true
+  done
+  echo "=== 相机视觉 ==="
+  systemctl is-active "$CAMERA_SERVICE" || true
+  if systemctl is-active --quiet "$CAMERA_SERVICE"; then
+    local ip
+    ip="$(rdk_ip)"
+    echo "网页：http://${ip:-<RDK-IP>}:${CAMERA_PORT}"
+  fi
+}
+
+show_logs() {
+  echo "=== 网关最近日志 ==="
+  journalctl -u robot-gateway.service -n 40 --no-pager || true
+  echo "=== 相机视觉最近日志 ==="
+  journalctl -u "$CAMERA_SERVICE" -n 40 --no-pager || true
+  echo "=== 当前活动模式日志 ==="
+  local mode
+  for mode in remote gamepad materials-approach autonomous chassis-test servo-test; do
+    if systemctl is-active --quiet "robot-mode@${mode}.service"; then
+      journalctl -u "robot-mode@${mode}.service" -n 40 --no-pager || true
+    fi
+  done
+}
+
+restart_gateway() {
+  require_root
+  "$ROBOT_MODE" stop
+  systemctl restart robot-gateway.service
+  systemctl --no-pager --full status robot-gateway.service
+  echo "所有运动模式已停止，统一网关已重启。"
+}
+
+case "${1:-} ${2:-}" in
+  "remote "|"remote mode")
+    start_remote
+    ;;
+  "gamepad mode")
+    start_mode gamepad "手柄模式"
+    ;;
+  "materials test")
+    start_mode materials-approach "物资接近测试"
+    ;;
+  "chassis test")
+    start_mode chassis-test "底盘隔离测试模式"
+    ;;
+  "servo test")
+    start_mode servo-test "舵机隔离测试模式"
+    ;;
+  "autonomous mode")
+    start_mode autonomous "自主模式"
+    ;;
+  "camera "|"open camera")
+    start_camera
+    ;;
+  "close camera")
+    close_camera
+    ;;
+  "stop all")
+    stop_all
+    ;;
+  "show status"|"status ")
+    show_status
+    ;;
+  "show logs")
+    show_logs
+    ;;
+  "restart gateway")
+    restart_gateway
+    ;;
+  "help "|"--help "|"-h ")
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

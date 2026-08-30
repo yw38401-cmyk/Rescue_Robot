@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+TARGET_DIR="/home/sunrise/gs132_web"
+SERVICE_NAME="rescue-triggered-depth-verify.service"
+APP_NAME="ordinary_core_nearest_align_web.py"
+STAMP="$(date +%Y%m%d_%H%M%S)"
+BACKUP_DIR="$TARGET_DIR/backups/safe_zone_perspective_guard_$STAMP"
+INSTALL_STARTED=0
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "请使用 sudo bash $0" >&2
+  exit 1
+fi
+
+if [[ ! -f "$SCRIPT_DIR/$APP_NAME" ]]; then
+  echo "部署包缺少文件：$SCRIPT_DIR/$APP_NAME" >&2
+  exit 1
+fi
+
+if [[ ! -d "$TARGET_DIR" ]]; then
+  echo "RDK目标目录不存在：$TARGET_DIR" >&2
+  exit 1
+fi
+
+python3 -m py_compile "$SCRIPT_DIR/$APP_NAME"
+
+mkdir -p "$BACKUP_DIR"
+if [[ -f "$TARGET_DIR/$APP_NAME" ]]; then
+  cp -a "$TARGET_DIR/$APP_NAME" "$BACKUP_DIR/$APP_NAME"
+fi
+
+rollback() {
+  echo "部署失败，恢复备份：$BACKUP_DIR" >&2
+  if [[ -f "$BACKUP_DIR/$APP_NAME" ]]; then
+    cp -a "$BACKUP_DIR/$APP_NAME" "$TARGET_DIR/$APP_NAME"
+  fi
+  systemctl restart "$SERVICE_NAME" || true
+}
+
+on_error() {
+  local status=$?
+  if [[ "$INSTALL_STARTED" -eq 1 ]]; then
+    rollback
+  fi
+  exit "$status"
+}
+trap on_error ERR
+
+systemctl stop "$SERVICE_NAME"
+INSTALL_STARTED=1
+
+install -m 0644 "$SCRIPT_DIR/$APP_NAME" "$TARGET_DIR/$APP_NAME.new"
+mv -f "$TARGET_DIR/$APP_NAME.new" "$TARGET_DIR/$APP_NAME"
+
+python3 -m py_compile "$TARGET_DIR/$APP_NAME"
+systemctl start "$SERVICE_NAME"
+
+for _attempt in $(seq 1 90); do
+  if response="$(curl -fs --max-time 1 \
+      "http://127.0.0.1:8086/safe-zone.json" 2>/dev/null)"; then
+    if python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+valid = (
+    data.get("partition_method") == "projective_geometry_required"
+    and data.get("partition_configured") is False
+    and "divider_x_px" not in data
+)
+raise SystemExit(0 if valid else 1)
+' <<<"$response"; then
+      INSTALL_STARTED=0
+      trap - ERR
+      echo "安全区透视误分区保护部署成功。"
+      echo "备份目录：$BACKUP_DIR"
+      systemctl --no-pager --full status "$SERVICE_NAME" | head -n 12
+      printf '%s\n' "$response"
+      exit 0
+    fi
+  fi
+  sleep 0.5
+done
+
+echo "服务启动后45秒内未提供新的故障安全分区接口。" >&2
+exit 1

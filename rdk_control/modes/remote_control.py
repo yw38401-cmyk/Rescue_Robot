@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Windows UI remote-control mode; never opens UART4 directly."""
+"""Windows UI remote-control mode; never opens the control link directly."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ from gateway_client import GatewayClient
 
 SEND_PERIOD_S = 0.02
 CLIENT_TIMEOUT_S = 0.15
+CLIENT_SESSION_TIMEOUT_S = 1.0
+CLIENT_SOCKET_IO_TIMEOUT_S = 1.0
 TELEMETRY_PERIOD_S = 0.20
 MAX_LINE_BYTES = 4096
 
@@ -38,6 +40,16 @@ def compact_spd4(line: str) -> str:
             values[key] = value
     return "SPD4," + ",".join(
         f"{key}={values.get(key, '-')}" for key in wanted)
+
+
+def should_forward_gateway_message_to_ui(message: dict[str, Any]) -> bool:
+    """只把需要立即显示的低频网关事件转发给Windows UI。
+
+    原始STM32状态、诊断和里程帧由自主/标定客户端使用；Windows遥控UI只消费
+    限频后的SPD4。继续透传20 Hz里程等原始帧会在高延迟Wi-Fi上堆积发送队列，
+    最终误判TCP超时并触发安全关舵机。
+    """
+    return message.get("type") in ("fault", "error")
 
 
 def drain_idle_gateway(gateway: GatewayClient) -> int:
@@ -88,7 +100,20 @@ class RemoteUiSession:
             self.gateway.cancel()
             return "release"
         if message_type == "actuator":
-            raise ValueError("formal V1 actuator execution is not implemented")
+            if self.profile == "chassis":
+                raise ValueError("chassis-test mode rejects actuator commands")
+            if self.linear != 0 or self.angular != 0 or self.deadman:
+                raise ValueError("release chassis controls before actuator command")
+            actuator_id = message.get("actuator_id")
+            control_mode = message.get("control_mode")
+            target = message.get("target_ddeg")
+            maximum_rate = message.get("maximum_rate_ddeg_s")
+            if any(type(value) is not int for value in
+                   (actuator_id, control_mode, target, maximum_rate)):
+                raise ValueError("invalid actuator command types")
+            self.gateway.send_actuator(
+                actuator_id, control_mode, target, maximum_rate)
+            return "actuator"
         if message_type == "estop":
             self.linear = 0
             self.angular = 0
@@ -98,8 +123,24 @@ class RemoteUiSession:
             return "estop"
         raise ValueError("unsupported UI message")
 
+    def apply_ui_message_safely(
+            self, message: dict[str, Any], now: float
+            ) -> tuple[str | None, str | None]:
+        """拒绝单条非法命令并停车，但保持TCP会话继续存在。"""
+        try:
+            return self.apply_ui_message(message, now), None
+        except ValueError as error:
+            self.linear = 0
+            self.angular = 0
+            self.deadman = False
+            self.gateway.cancel()
+            return None, str(error)
+
     def serve(self, connection: socket.socket) -> None:
-        connection.settimeout(0.05)
+        # 接收前已经用select确认可读，因此这里的Socket超时主要约束sendall。
+        # 现场Wi-Fi偶尔有数百毫秒抖动；50 ms会误断开已认证UI，并触发安全关舵机。
+        # 运动死手仍由CLIENT_TIMEOUT_S和STM32双看门狗独立执行，不能由此放宽。
+        connection.settimeout(CLIENT_SOCKET_IO_TIMEOUT_S)
         receive_buffer = bytearray()
         authenticated = False
         next_command = time.monotonic()
@@ -140,11 +181,20 @@ class RemoteUiSession:
                                 "angular_limit_ddeg_s":
                                     0 if self.profile == "servo" else 600,
                                 "reverse_enabled": True,
-                                "reverse_limit_mm_s": 300,
-                                "actuator_supported": False,
+                                "reverse_limit_mm_s": 800,
+                                "actuator_supported": self.profile != "chassis",
                                 "actuator_rate_limit_ddeg_s": 600})
                             continue
-                        action = self.apply_ui_message(message, now)
+                        action, rejection = self.apply_ui_message_safely(
+                            message, now)
+                        if rejection is not None:
+                            # 单条越界/模式不允许命令只拒绝该消息。不能因为
+                            # 用户误按一个键就关闭TCP，触发UI循环重连。
+                            send_json(connection, {
+                                "type": "command_rejected",
+                                "message": rejection,
+                                "seq": message.get("seq", -1)})
+                            continue
                         if action != "command":
                             send_json(connection, {
                                 "type": "ack", "seq": message["seq"],
@@ -153,7 +203,10 @@ class RemoteUiSession:
                         raise ValueError("UI line too long")
 
                 if authenticated and now >= next_command:
-                    if now - self.last_pc_command > CLIENT_TIMEOUT_S:
+                    command_age_s = now - self.last_pc_command
+                    if command_age_s > CLIENT_SESSION_TIMEOUT_S:
+                        raise ConnectionError("UI command session timed out")
+                    if command_age_s > CLIENT_TIMEOUT_S:
                         self.linear = 0
                         self.angular = 0
                         self.deadman = False
@@ -168,7 +221,8 @@ class RemoteUiSession:
                             send_json(connection, {
                                 "type": "telemetry", "line": compact_spd4(line)})
                             next_telemetry = now + TELEMETRY_PERIOD_S
-                    elif authenticated:
+                    elif (authenticated and
+                          should_forward_gateway_message_to_ui(message)):
                         send_json(connection, message)
                 time.sleep(0.005)
         finally:
@@ -176,6 +230,8 @@ class RemoteUiSession:
             self.angular = 0
             self.deadman = False
             self.gateway.cancel()
+            self.gateway.send_actuator(1, 0, 0, 0)
+            self.gateway.send_actuator(2, 0, 0, 0)
 
 
 def parse_args() -> argparse.Namespace:
@@ -229,6 +285,8 @@ def main() -> int:
     finally:
         try:
             gateway.cancel()
+            gateway.send_actuator(1, 0, 0, 0)
+            gateway.send_actuator(2, 0, 0, 0)
         except OSError:
             pass
         gateway.close()
