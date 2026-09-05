@@ -62,6 +62,7 @@ class ProtocolTests(unittest.TestCase):
             protocol.velocity_frame(2, -100, 40),
             protocol.actuator_frame(3, 1, 1, 1350, 100),
             protocol.distance_frame(4, 9, 1000, 200),
+            protocol.pivot_frame(8, -1, 800),
             protocol.estop_frame(5, 1, 2),
             protocol.team_confirm_frame(6, 9, 1, 2, True),
             protocol.start_ack_frame(7, 9, 3, 1, True),
@@ -226,6 +227,29 @@ class GatewayStateTests(unittest.TestCase):
             self.state.apply({
                 "type": "command", "seq": 2, "linear_mm_s": -801,
                 "angular_ddeg_s": 0, "deadman": True}, 1.02)
+
+    def test_pivot_accepts_only_tested_direction_and_speed_envelope(self):
+        self.assertEqual(self.state.apply({
+            "type": "pivot", "seq": 1, "direction": -1,
+            "wheel_speed_mm_s": 800, "deadman": True}, 1.01), "pivot")
+        self.assertEqual(self.state.motion_kind, "pivot")
+        self.assertEqual(self.state.pivot, (-1, 800))
+        with self.assertRaises(ValueError):
+            self.state.apply({
+                "type": "pivot", "seq": 2, "direction": 0,
+                "wheel_speed_mm_s": 800, "deadman": True}, 1.02)
+        with self.assertRaises(ValueError):
+            self.state.apply({
+                "type": "pivot", "seq": 3, "direction": 1,
+                "wheel_speed_mm_s": 901, "deadman": True}, 1.03)
+
+    def test_pivot_deadman_timeout_clears_motion(self):
+        self.state.apply({
+            "type": "pivot", "seq": 1, "direction": 1,
+            "wheel_speed_mm_s": 900, "deadman": True}, 1.01)
+        self.assertTrue(self.state.expire_stale_controller(1.17))
+        self.assertEqual(self.state.motion_kind, "none")
+        self.assertIsNone(self.state.pivot)
 
 
 class MissionTests(unittest.TestCase):

@@ -10,6 +10,7 @@ __pycache__/
 # Generated documents and deployment bundles are reproducible local outputs.
 output/
 /rdk_control_gamepad_*.tgz
+/b_turn_latest3.tgz
 
 # Windows reserved-name artifact created by redirected SSH tooling.
 /NUL
@@ -27,6 +28,10 @@ saved_versions/archives/*.zip
 # Keil personal workspace state
 *.uvguix.*
 *.uvoptx
+*.dbgconf
+*.dbgconf.base@*
+*.cbuild.yml
+*.cprj
 
 # Keil generated build outputs
 **/MDK-ARM/stm32_firmware/

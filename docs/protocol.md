@@ -92,6 +92,7 @@ CRC-16/CCITT-FALSE 参数：
 | `0x11` | `ACTUATOR_CMD` | 8 | 是 |
 | `0x12` | `TASK_EVENT` | 8 | 是 |
 | `0x13` | `DISTANCE_MOVE_CMD` | 8 | 由状态/里程遥测确认 |
+| `0x14` | `PIVOT_CMD` | 8 | 否；保持式死手控制 |
 | `0x1F` | `EMERGENCY_STOP` | 8 | 立即执行；随后上报故障 |
 
 ### 4.1 `HEARTBEAT`（`0x01`）
@@ -184,6 +185,23 @@ STM32 只有收到合法的 `START_ACK(result=1)` 后才可进入 `RUNNING`。�
 - 零速度 `VELOCITY_CMD` 可以取消距离动作并按普通受控停车处理；被取消的 `motion_id` 随即作废，后续新动作必须使用新编号，旧重发帧不得重新启动。紧急情况仍使用 `EMERGENCY_STOP` 或本地安全保护立即停车。
 - 首版仅允许正向直线动作，不支持倒车、转角或将偏置航向写入 NMPC 位姿状态。处理后的 IMU 航向保持只属于 STM32 距离执行层，不改变 `motion_id` 的幂等语义，也不得回写 NMPC 位姿、参考航向、侧滑状态或代价函数。
 - 有效距离帧只刷新运动指令看门狗，不刷新 RDK 通信看门狗；心跳或运动帧超时仍必须停车并锁止。
+
+### 4.5a `PIVOT_CMD`（`0x14`）
+
+| 偏移 | 类型 | 字段 | 单位/说明 |
+| ---: | --- | --- | --- |
+| 0 | `int8` | `direction` | `+1`左转（逆时针），`-1`右转（顺时针） |
+| 1 | — | `reserved` | 必须为0 |
+| 2 | `uint16` | `wheel_speed_mm_s` | 单侧轮缘速度，仅允许800～900 mm/s |
+| 4～7 | — | `reserved` | 必须为0 |
+
+本消息只用于已实车验证的四轮原地差速搜索。`800 mm/s`按冻结的
+`4.978 counts/mm`换算为约`79.65 counts/20 ms`，对应现场80档；
+`900 mm/s`为90档上限。左转时M1/M3倒车、M2/M4前进，右转完全镜像。
+从直行或反方向差速切换时，STM32必须先将四路PWM清零并等待至少800 ms，
+不能为了“连贯”带PWM切方向。命令按20 ms周期保持；remote运动死手、
+通信看门狗、IMU新鲜度、逐轮堵转、低压、急停和PWM限幅全部继续生效。
+零速`VELOCITY_CMD`取消差速动作。
 
 ### 4.6 `ACTUATOR_CMD`（`0x11`）
 
@@ -434,7 +452,7 @@ STM32进入RUNNING并开始接受VELOCITY_CMD
 | --- | ---: |
 | RDK `HEARTBEAT` 周期 | 100 ms |
 | RDK 通信超时 | 400 ms |
-| remote `VELOCITY_CMD`周期 | 20 ms |
+| remote `VELOCITY_CMD`/`PIVOT_CMD`周期 | 20 ms |
 | remote 心跳/运动死手超时 | 400 / 500 ms |
 | autonomous 心跳/运动故障超时 | 400 / 200 ms |
 | `STATUS` 周期 | 100 ms |
@@ -445,7 +463,7 @@ STM32进入RUNNING并开始接受VELOCITY_CMD
 超时规则：
 
 - 只有合法 `HEARTBEAT` 刷新 RDK 通信看门狗。
-- 只有合法 `VELOCITY_CMD` 或 `DISTANCE_MOVE_CMD` 刷新运动指令看门狗。
+- 只有合法 `VELOCITY_CMD`、`PIVOT_CMD`或`DISTANCE_MOVE_CMD`刷新运动指令看门狗。
 - remote通信或运动指令超时：立即生成零速并撤销运动许可，不锁存`0x0002/0x0003`；合法remote心跳恢复后可重新进入`state=5`。
 - autonomous通信或运动指令超时：立即停车并进入故障锁止。
 - 阵营或启动在 500 ms 内未确认：继续停车和周期重发，不自动开放运动；RDK 通信看门狗仍独立生效。

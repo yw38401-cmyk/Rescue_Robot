@@ -94,23 +94,35 @@ def main() -> int:
 
             readable, _, _ = select.select([sys.stdin], [], [], 0)
             if readable:
-                action, values = parse_console_command(sys.stdin.readline())
+                input_line = sys.stdin.readline()
+                if input_line == "":
+                    break
+                try:
+                    action, values = parse_console_command(input_line)
+                except ValueError as exc:
+                    print(f"命令无效：{exc}", flush=True)
+                    continue
                 if action == "quit":
                     break
                 if action == "disable":
                     disable_all(client)
-                    print("两路舵机脉冲已关闭。")
+                    print("两路舵机脉冲已关闭。", flush=True)
                 elif action == "status":
-                    print(f"STM32 state={latest_state}, fault={latest_fault}")
+                    print(
+                        f"STM32 state={latest_state}, fault={latest_fault}",
+                        flush=True)
                 elif action == "actuator":
                     if latest_state != 5 or latest_fault != 0:
-                        print(f"拒绝动作：STM32 state={latest_state}, fault={latest_fault}")
+                        print(
+                            "拒绝动作："
+                            f"STM32 state={latest_state}, fault={latest_fault}",
+                            flush=True)
                     else:
                         actuator_id, angle_deg, rate_deg_s = values
                         client.send_actuator(
                             actuator_id, 1, angle_deg * 10, rate_deg_s * 10)
                         print("已发送: actuator={} angle={}deg rate={}deg/s".format(
-                            actuator_id, angle_deg, rate_deg_s))
+                            actuator_id, angle_deg, rate_deg_s), flush=True)
             time.sleep(0.005)
     except KeyboardInterrupt:
         print("\n收到Ctrl+C。")

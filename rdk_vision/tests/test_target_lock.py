@@ -88,7 +88,25 @@ class TargetLockTests(unittest.TestCase):
         selected, count = select([other, target], expected)
         self.assertIs(selected, target)
         self.assertEqual(count, 1)
-        self.assertEqual(select([target, dict(target)], expected), (None, 2))
+        duplicate_off_axis = {
+            **target,
+            "range": 0.5,
+            "center_inside_corridor": False,
+            "axis_error_px": 120.0,
+        }
+        aligned_target = {
+            **target,
+            "center_inside_corridor": True,
+            "axis_error_px": 4.0,
+        }
+        selected, count = select(
+            [duplicate_off_axis, aligned_target], expected)
+        self.assertIs(selected, aligned_target)
+        self.assertEqual(count, 2)
+        self.assertEqual(
+            select([duplicate_off_axis, dict(duplicate_off_axis)], expected),
+            (None, 2),
+        )
         self.assertEqual(select([other], expected), (None, 0))
 
         rectified_target = {

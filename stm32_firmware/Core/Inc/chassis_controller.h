@@ -43,7 +43,8 @@ typedef enum
   CHASSIS_MODE_HEADING_HOLD_TIMED = 1,
   CHASSIS_MODE_RELATIVE_ROLLING_TURN = 2,
   CHASSIS_MODE_DISTANCE = 3,
-  CHASSIS_MODE_VELOCITY = 4
+  CHASSIS_MODE_VELOCITY = 4,
+  CHASSIS_MODE_PIVOT = 5
 } ChassisMode;
 
 typedef struct
@@ -64,6 +65,8 @@ typedef struct
   int32_t distance_progress_counts;
   int32_t distance_remaining_counts;
   int8_t motion_direction;
+  /* 原地差速时motion_direction固定为0，左右轮符号由本字段决定。 */
+  int8_t pivot_direction;
   uint32_t invalid_m1;
   uint32_t invalid_m3;
 } ChassisStatus;
@@ -100,6 +103,13 @@ bool ChassisController_StartDistance(int32_t distance_mm,
  */
 bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
                                           int16_t angular_ddeg_s);
+
+/**
+ * 原地差速旋转。direction=+1左转、-1右转；轮缘速度仅允许已经验证的
+ * 800..900 mm/s（约80..90 counts/20 ms）。换向前强制零PWM静置800 ms。
+ */
+bool ChassisController_SetPivotCommand(int8_t direction,
+                                       uint16_t wheel_speed_mm_s);
 
 void ChassisController_EmergencyStop(void);
 void ChassisController_GetStatus(ChassisStatus *status);

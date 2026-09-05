@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -20,6 +21,17 @@ from materials_approach import (  # noqa: E402
     ALIGNMENT_HARD_TIMEOUT_S,
     ALIGNMENT_NO_PROGRESS_TIMEOUT_S,
     ALIGN_MIN_ANGULAR_DDEG_S,
+    BOX_ACTUATOR_ID,
+    BOX_CAPTURE_RATE_DDEG_S,
+    BOX_CAPTURE_ODOMETRY_MAX_AGE_S,
+    BOX_CAPTURE_STOP_TIMEOUT_S,
+    BOX_CAPTURE_TARGET_DDEG,
+    BOX_CAPTURE_WAIT_S,
+    BOX_RAISE_STANDOFF_MM,
+    BOX_CAPTURE_FORWARD_OFFSET_MM,
+    BOX_CAPTURE_MAX_DEPTH_OVERRUN_MM,
+    BOX_RAISE_TARGET_DDEG,
+    BOX_RAISE_WAIT_S,
     DISTANCE_MAXIMUM_SPEED_MM_S,
     FORWARD_MIN_TURN_RADIUS_MM,
     MaterialsApproachController,
@@ -27,8 +39,16 @@ from materials_approach import (  # noqa: E402
     PLANNING_CONFIRM_SAMPLES,
     REVERSE_ALIGNMENT_MAX_S,
     REQUIRED_STATUS_FLAGS,
+    SEARCH_CONFIRM_SAMPLES,
+    SEARCH_HARD_TIMEOUT_S,
+    SEARCH_PIVOT_DIRECTION,
+    SEARCH_PIVOT_WHEEL_SPEED_MM_S,
+    SAFE_ZONE_EXIT_C_DURATION_S,
+    SAFE_ZONE_EXIT_C_LINEAR_MM_S,
     SETTLE_HOLD_S,
+    SETTLING_ALIGNMENT_GRACE_S,
     STATUS_MAX_AGE_S,
+    TARGET_REACQUIRE_GRACE_S,
     compute_alignment_angular_target,
     compute_approach_distance_mm,
     choose_alignment_linear_mm_s,
@@ -48,15 +68,27 @@ READY = {
 class FakeGateway:
     def __init__(self) -> None:
         self.commands = []
+        self.pivots = []
         self.distances = []
+        self.actuators = []
         self.cancel_count = 0
 
     def send_command(self, linear, angular, deadman):
         self.commands.append((linear, angular, deadman))
 
+    def send_pivot(self, direction, wheel_speed_mm_s, deadman):
+        self.pivots.append((direction, wheel_speed_mm_s, deadman))
+
     def send_distance(self, motion_id, distance_mm, maximum_speed_mm_s):
         self.distances.append(
             (motion_id, distance_mm, maximum_speed_mm_s))
+
+    def send_actuator(
+            self, actuator_id, control_mode,
+            target_ddeg, maximum_rate_ddeg_s):
+        self.actuators.append((
+            actuator_id, control_mode,
+            target_ddeg, maximum_rate_ddeg_s))
 
     def cancel(self):
         self.cancel_count += 1
@@ -68,7 +100,8 @@ def observation(
         confirm_count: int | None = None,
         error_px: float | None = None,
         tolerance_px: float = 10.0,
-        name: str = "ordinary_green_cube"):
+        name: str = "ordinary_green_cube",
+        standoff_mm: int = 300):
     if box_inside_ratio is None:
         box_inside_ratio = 0.92 if state == "aligned" else 0.40
     if confirm_count is None:
@@ -85,7 +118,7 @@ def observation(
         "aligned": state == "aligned",
         "name": name,
         "z": z,
-        "standoff_mm": 300,
+        "standoff_mm": standoff_mm,
         "observation_sequence": sequence,
         "observed_monotonic_s": now,
         "box_inside_ratio": box_inside_ratio,
@@ -102,6 +135,16 @@ def odometry(left: int, right: int):
         "type": "stm32_message",
         "left_speed_mm_s": left,
         "right_speed_mm_s": right,
+    }
+
+
+def waiting_observation(sequence: int, now: float):
+    return {
+        "state": "waiting",
+        "aligned": False,
+        "operation_mode": "search",
+        "observation_sequence": sequence,
+        "observed_monotonic_s": now,
     }
 
 
@@ -221,6 +264,129 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.gateway.commands, [])
         self.assertEqual(self.gateway.distances, [])
         self.assertGreater(self.gateway.cancel_count, 0)
+
+    def test_optional_c_exit_runs_verified_command_before_search(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway,
+            motion_id_factory=lambda: 42,
+            safe_zone_exit_c=True)
+
+        state = controller.step(
+            waiting_observation(1, 1.0), [READY], 1.0)
+        self.assertEqual(state, "exiting_safe_zone")
+        self.assertEqual(
+            gateway.commands[-1],
+            (SAFE_ZONE_EXIT_C_LINEAR_MM_S, 0, True))
+
+        controller.step(
+            waiting_observation(2, 1.05), [READY], 1.05)
+        cancel_count = gateway.cancel_count
+        finish_time = 1.0 + SAFE_ZONE_EXIT_C_DURATION_S + 0.01
+        state = controller.step(
+            waiting_observation(3, finish_time), [READY], finish_time)
+        self.assertEqual(state, "searching")
+        self.assertEqual(
+            gateway.pivots[-1],
+            (SEARCH_PIVOT_DIRECTION, SEARCH_PIVOT_WHEEL_SPEED_MM_S, True))
+        self.assertEqual(gateway.cancel_count, cancel_count)
+
+    def test_c_mode_target_confirmation_keeps_moving_into_alignment(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway,
+            motion_id_factory=lambda: 42,
+            safe_zone_exit_c=True)
+        controller.state = "searching"
+
+        cancel_count = gateway.cancel_count
+        for sequence in range(1, PLANNING_CONFIRM_SAMPLES + 1):
+            now = 1.0 + sequence * 0.05
+            state = controller.step(
+                observation(sequence, "right", now), [READY], now)
+
+        self.assertEqual(state, "aligning")
+        self.assertEqual(gateway.cancel_count, cancel_count)
+        self.assertEqual(len(gateway.commands), PLANNING_CONFIRM_SAMPLES)
+        self.assertTrue(all(
+            command[0] == ALIGN_FORWARD_MM_S
+            and command[2] is True
+            for command in gateway.commands
+        ))
+        self.assertTrue(all(
+            command[1] < 0 for command in gateway.commands))
+
+    def test_status_loss_during_c_exit_faults_without_restarting_exit(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway,
+            motion_id_factory=lambda: 42,
+            safe_zone_exit_c=True)
+        controller.step(waiting_observation(1, 1.0), [READY], 1.0)
+
+        stale_time = 1.0 + STATUS_MAX_AGE_S + 0.1
+        state = controller.step(
+            waiting_observation(2, stale_time), [], stale_time)
+        self.assertEqual(state, "fault")
+        self.assertIn("safe-zone exit", controller.failure)
+
+    def test_two_fresh_waiting_frames_start_bounded_pivot_search(self):
+        state = self.controller.step(
+            waiting_observation(1, 1.0), [READY], 1.0)
+        self.assertEqual(state, "searching")
+        self.assertEqual(self.gateway.commands, [])
+
+        state = self.controller.step(
+            waiting_observation(2, 1.05), [READY], 1.05)
+        self.assertEqual(state, "searching")
+        self.assertEqual(
+            self.gateway.pivots[-1],
+            (SEARCH_PIVOT_DIRECTION, SEARCH_PIVOT_WHEEL_SPEED_MM_S, True))
+        self.assertEqual(SEARCH_CONFIRM_SAMPLES, 2)
+
+        cancel_count = self.gateway.cancel_count
+        self.controller.step(
+            waiting_observation(3, 1.10), [READY], 1.10)
+        self.assertEqual(self.gateway.cancel_count, cancel_count)
+
+    def test_duplicate_waiting_frame_cannot_arm_search_motion(self):
+        for now in (1.0, 1.05, 1.10):
+            self.controller.step(
+                waiting_observation(1, now), [READY], now)
+        self.assertEqual(self.gateway.commands, [])
+
+    def test_search_stops_as_soon_as_ordinary_target_appears(self):
+        self.controller.step(
+            waiting_observation(1, 1.0), [READY], 1.0)
+        self.controller.step(
+            waiting_observation(2, 1.05), [READY], 1.05)
+        pivot_count = len(self.gateway.pivots)
+        cancel_count = self.gateway.cancel_count
+
+        state = self.controller.step(
+            observation(3, "left", 1.10), [READY], 1.10)
+        self.assertEqual(state, "planning")
+        self.assertEqual(len(self.gateway.pivots), pivot_count)
+        self.assertGreater(self.gateway.cancel_count, cancel_count)
+
+    def test_search_timeout_faults_and_cancels(self):
+        self.controller.step(
+            waiting_observation(1, 1.0), [READY], 1.0)
+        self.controller.step(
+            waiting_observation(2, 1.05), [READY], 1.05)
+        cancel_count = self.gateway.cancel_count
+        timeout_at = 1.05 + SEARCH_HARD_TIMEOUT_S
+        state = self.controller.step(
+            waiting_observation(3, timeout_at), [READY], timeout_at)
+        self.assertEqual(state, "fault")
+        self.assertIn("not found", self.controller.failure)
+        self.assertGreater(self.gateway.cancel_count, cancel_count)
+
+    def test_stale_waiting_frame_never_starts_search_motion(self):
+        state = self.controller.step(
+            waiting_observation(1, 0.0), [READY], 1.0)
+        self.assertEqual(state, "searching")
+        self.assertEqual(self.gateway.commands, [])
 
     def test_planning_diagnosis_gateway_only_records_would_send(self):
         gateway = PlanningDiagnosisGateway()
@@ -432,11 +598,12 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(
             self.controller.step(
                 observation(
-                    5, "left", 2.1, box_inside_ratio=0.89,
+                    5, "left", 2.0 + SETTLING_ALIGNMENT_GRACE_S + 0.01,
+                    box_inside_ratio=0.89,
                     confirm_count=0, error_px=-10.0),
-                [READY], 2.1),
+                [READY], 2.0 + SETTLING_ALIGNMENT_GRACE_S + 0.01),
             "searching")
-        for sequence, now in ((6, 2.2), (7, 2.25)):
+        for sequence, now in ((6, 3.6), (7, 3.65)):
             self.controller.step(
                 observation(
                     sequence, "left", now, error_px=-8.0,
@@ -477,6 +644,34 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(state, "planning")
         self.assertEqual(self.gateway.commands, [])
 
+    def test_one_empty_search_frame_does_not_clear_stationary_plan(self):
+        state = self.controller.step(
+            observation(1, "left", 1.0), [READY], 1.0)
+        self.assertEqual(state, "planning")
+        self.assertEqual(len(self.controller.planning_angles_deg), 1)
+
+        state = self.controller.step(
+            waiting_observation(2, 1.05), [READY], 1.05)
+        self.assertEqual(state, "planning")
+        self.assertEqual(len(self.controller.planning_angles_deg), 1)
+        self.assertEqual(self.gateway.pivots, [])
+
+        for sequence, now in ((3, 1.10), (4, 1.15)):
+            state = self.controller.step(
+                observation(sequence, "left", now), [READY], now)
+        self.assertEqual(state, "aligning")
+        self.assertEqual(self.gateway.commands[-1][0], ALIGN_FORWARD_MM_S)
+
+    def test_planning_gap_longer_than_grace_returns_to_search(self):
+        self.controller.step(
+            observation(1, "left", 1.0), [READY], 1.0)
+        expired_at = 1.0 + TARGET_REACQUIRE_GRACE_S + 0.01
+        state = self.controller.step(
+            waiting_observation(2, expired_at), [READY], expired_at)
+        self.assertEqual(state, "searching")
+        self.assertEqual(len(self.controller.planning_angles_deg), 0)
+        self.assertEqual(self.gateway.pivots, [])
+
     def test_target_change_during_planning_does_not_mix_samples(self):
         self.controller.step(
             observation(1, "left", 1.0, name="ordinary_green_cube"),
@@ -485,11 +680,25 @@ class ControllerTests(unittest.TestCase):
             observation(2, "left", 1.05, name="ordinary_green_cube"),
             [READY], 1.05)
         state = self.controller.step(
-            observation(3, "left", 1.10, name="core_black_cube"),
+            observation(3, "left", 1.10, name="ordinary_orange_cube"),
             [READY], 1.10)
         self.assertEqual(state, "planning")
         self.assertEqual(len(self.controller.planning_angles_deg), 1)
         self.assertEqual(self.gateway.commands, [])
+
+    def test_nonordinary_target_is_swept_past_while_searching_ordinary(self):
+        for sequence in range(1, PLANNING_CONFIRM_SAMPLES + 1):
+            now = 1.0 + sequence * 0.05
+            sample = observation(
+                sequence, "left", now,
+                name="casualty_orange_cube")
+            sample["operation_mode"] = "search"
+            state = self.controller.step(sample, [READY], now)
+        self.assertEqual(state, "searching")
+        self.assertEqual(
+            self.gateway.pivots[-1],
+            (SEARCH_PIVOT_DIRECTION, SEARCH_PIVOT_WHEEL_SPEED_MM_S, True))
+
 
     def test_target_loss_during_alignment_cancels_immediately(self):
         sequence, now = self.start_far_alignment()
@@ -499,6 +708,25 @@ class ControllerTests(unittest.TestCase):
         state = self.controller.step(lost, [READY], now + 0.05)
         self.assertEqual(state, "searching")
         self.assertGreater(self.gateway.cancel_count, cancel_count)
+
+    def test_brief_empty_frame_stops_but_preserves_alignment_attempt(self):
+        sequence, now = self.start_far_alignment()
+        alignment_started_at = self.controller.alignment_started_at
+        cancel_count = self.gateway.cancel_count
+
+        state = self.controller.step(
+            waiting_observation(sequence + 1, now + 0.05),
+            [READY], now + 0.05)
+        self.assertEqual(state, "aligning")
+        self.assertGreater(self.gateway.cancel_count, cancel_count)
+        self.assertEqual(
+            self.controller.alignment_started_at, alignment_started_at)
+
+        state = self.controller.step(
+            observation(sequence + 2, "left", now + 0.10),
+            [READY], now + 0.10)
+        self.assertEqual(state, "aligning")
+        self.assertEqual(self.gateway.commands[-1][0], ALIGN_FORWARD_MM_S)
 
     def test_incomplete_remote_status_never_commands_motion(self):
         incomplete = dict(READY, status_flags=REQUIRED_STATUS_FLAGS & ~(1 << 4))
@@ -516,7 +744,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(state, "searching")
         self.assertEqual(self.gateway.commands, [])
 
-    def test_overlap_drop_immediately_cancels_settling(self):
+    def test_overlap_drop_is_tolerated_during_bounded_settling_grace(self):
         self.controller.step(
             observation(1, "aligned", 1.0), [READY], 1.0)
         state = self.controller.step(
@@ -524,8 +752,38 @@ class ControllerTests(unittest.TestCase):
                 2, "left", 1.05,
                 box_inside_ratio=0.89, confirm_count=0),
             [READY], 1.05)
-        self.assertEqual(state, "searching")
+        self.assertEqual(state, "settling")
         self.assertGreater(self.gateway.cancel_count, 0)
+
+        expired_at = 1.0 + SETTLING_ALIGNMENT_GRACE_S + 0.01
+        state = self.controller.step(
+            observation(
+                3, "left", expired_at,
+                box_inside_ratio=0.89, confirm_count=0),
+            [READY], expired_at)
+        self.assertEqual(state, "searching")
+
+    def test_three_zero_speed_samples_can_finish_settle_during_grace(self):
+        self.controller.step(
+            observation(1, "aligned", 1.0), [READY], 1.0)
+        for index in range(3):
+            now = 1.05 + index * 0.05
+            state = self.controller.step(
+                observation(
+                    2 + index, "left", now,
+                    box_inside_ratio=0.89, confirm_count=0),
+                [READY, odometry(0, 0)], now)
+        self.assertEqual(state, "measuring")
+
+    def test_target_identity_change_still_cancels_settling_immediately(self):
+        self.controller.step(
+            observation(1, "aligned", 1.0), [READY], 1.0)
+        state = self.controller.step(
+            observation(
+                2, "left", 1.05,
+                name="ordinary_orange_cube"),
+            [READY], 1.05)
+        self.assertEqual(state, "searching")
 
     def test_stale_remote_status_cancels_active_alignment(self):
         sequence, alignment_start = self.start_far_alignment()
@@ -649,6 +907,205 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(state, "complete")
         self.assertEqual(self.gateway.distances, [])
 
+    def test_capture_raises_at_300_then_drives_to_final_standoff_and_lowers(self):
+        gateway = FakeGateway()
+        motion_ids = iter((42, 43))
+        controller = MaterialsApproachController(
+            gateway, motion_id_factory=lambda: next(motion_ids),
+            capture_box=True)
+        controller.status_ready = True
+        controller.last_status_at = 1.0
+        controller.state = "measuring"
+        controller.locked_target_name = "ordinary_green_cube"
+
+        for index, depth in enumerate((0.534, 0.534, 0.534), start=1):
+            now = float(index)
+            state = controller.step(
+                observation(
+                    index, "aligned", now, depth,
+                    standoff_mm=100),
+                [READY], now)
+        self.assertEqual(state, "approaching")
+        self.assertEqual(
+            gateway.distances[-1],
+            (42, 534 - BOX_RAISE_STANDOFF_MM,
+             DISTANCE_MAXIMUM_SPEED_MM_S))
+
+        now += 0.05
+        controller.step({}, [READY, odometry(200, 200)], now)
+        for _ in range(3):
+            now += 0.05
+            state = controller.step({}, [READY, odometry(0, 0)], now)
+        self.assertEqual(state, "capture_raise_waiting_stop")
+        self.assertEqual(gateway.actuators, [])
+
+        for _ in range(2):
+            now += 0.05
+            state = controller.step({}, [READY, odometry(0, 0)], now)
+            self.assertEqual(state, "capture_raise_waiting_stop")
+            self.assertEqual(gateway.actuators, [])
+
+        now += 0.05
+        state = controller.step({}, [READY, odometry(0, 0)], now)
+        self.assertEqual(state, "capture_raising")
+        self.assertEqual(
+            gateway.actuators[-1],
+            (BOX_ACTUATOR_ID, 1,
+             BOX_RAISE_TARGET_DDEG, BOX_CAPTURE_RATE_DDEG_S))
+
+        now += BOX_RAISE_WAIT_S + 0.01
+        state = controller.step({}, [READY, odometry(0, 0)], now)
+        self.assertEqual(state, "approaching")
+        self.assertEqual(gateway.actuators[-1], (BOX_ACTUATOR_ID, 0, 0, 0))
+        self.assertEqual(
+            gateway.distances[-1],
+            (43, BOX_RAISE_STANDOFF_MM - 100
+             + BOX_CAPTURE_FORWARD_OFFSET_MM,
+             DISTANCE_MAXIMUM_SPEED_MM_S))
+
+        now += 0.05
+        controller.step({}, [READY, odometry(200, 200)], now)
+        for _ in range(3):
+            now += 0.05
+            state = controller.step({}, [READY, odometry(0, 0)], now)
+        self.assertEqual(state, "capture_waiting_stop")
+
+        for _ in range(3):
+            now += 0.05
+            state = controller.step({}, [READY, odometry(0, 0)], now)
+        self.assertEqual(state, "capturing")
+        self.assertEqual(
+            gateway.actuators[-1],
+            (BOX_ACTUATOR_ID, 1,
+             BOX_CAPTURE_TARGET_DDEG, BOX_CAPTURE_RATE_DDEG_S))
+        self.assertEqual(
+            controller.total_commanded_distance_mm,
+            434 + BOX_CAPTURE_FORWARD_OFFSET_MM)
+
+    def test_capture_forward_offset_has_bounded_depth_overrun(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway, motion_id_factory=lambda: 42, capture_box=True)
+        controller.measured_depth_mm = 80
+
+        state = controller._start_approach_plan(0, 1.0)
+
+        self.assertEqual(state, "capture_raise_waiting_stop")
+        self.assertEqual(
+            controller.capture_final_distance_mm,
+            80 + BOX_CAPTURE_MAX_DEPTH_OVERRUN_MM)
+
+    def test_capture_candidate_adds_exactly_thirty_mm_to_last_field_run(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway, motion_id_factory=lambda: 42, capture_box=True)
+        controller.measured_depth_mm = 201
+
+        state = controller._start_approach_plan(101, 1.0)
+
+        self.assertEqual(state, "capture_raise_waiting_stop")
+        self.assertEqual(controller.capture_final_distance_mm, 221)
+        self.assertEqual(
+            controller.capture_final_distance_mm - 191, 30)
+
+    def test_capture_faults_if_chassis_moves_while_raising(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway, motion_id_factory=lambda: 42, capture_box=True)
+        controller.status_ready = True
+        controller.last_status_at = 1.0
+        controller.last_odometry_at = 1.0
+        controller.state = "capture_raising"
+        controller.capture_started_at = 1.0
+        controller.capture_next_command_at = 2.0
+
+        state = controller.step(
+            {}, [READY, odometry(30, 0)], 1.1)
+        self.assertEqual(state, "fault")
+        self.assertIn("chassis moved", controller.failure)
+        self.assertEqual(gateway.distances, [])
+
+    def test_capture_faults_if_chassis_moves_while_lowering(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway, motion_id_factory=lambda: 42, capture_box=True)
+        controller.status_ready = True
+        controller.last_status_at = 1.0
+        controller.state = "capturing"
+        controller.capture_started_at = 1.0
+        controller.capture_next_command_at = 2.0
+
+        state = controller.step(
+            {}, [READY, odometry(30, 0)], 1.1)
+        self.assertEqual(state, "fault")
+        self.assertIn("chassis moved", controller.failure)
+        self.assertGreater(gateway.cancel_count, 0)
+
+    def test_capture_faults_if_odometry_becomes_stale(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway, motion_id_factory=lambda: 42, capture_box=True)
+        controller.status_ready = True
+        controller.last_status_at = 1.0
+        controller.last_odometry_at = 1.0
+        controller.state = "capturing"
+        controller.capture_started_at = 1.0
+        controller.capture_next_command_at = 100.0
+
+        state = controller.step(
+            {}, [READY], 1.0 + BOX_CAPTURE_ODOMETRY_MAX_AGE_S + 0.01)
+        self.assertEqual(state, "fault")
+        self.assertIn("odometry became stale", controller.failure)
+        self.assertGreater(gateway.cancel_count, 0)
+
+    def test_capture_faults_if_gateway_status_is_lost(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway, motion_id_factory=lambda: 42, capture_box=True)
+        controller.status_ready = True
+        controller.last_status_at = 1.0
+        controller.state = "capture_waiting_stop"
+        controller.capture_stop_started_at = 1.0
+
+        stale_time = 1.0 + STATUS_MAX_AGE_S + 0.01
+        state = controller.step({}, [], stale_time)
+        self.assertEqual(state, "fault")
+        self.assertIn("status lost", controller.failure)
+
+    def test_capture_completes_only_after_conservative_time_window(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway, motion_id_factory=lambda: 42, capture_box=True)
+        controller.status_ready = True
+        controller.last_status_at = 1.0
+        controller.state = "capturing"
+        controller.capture_started_at = 1.0
+        controller.capture_next_command_at = 100.0
+
+        state = controller.step(
+            {}, [READY, odometry(0, 0)],
+            1.0 + BOX_CAPTURE_WAIT_S - 0.01)
+        self.assertEqual(state, "capturing")
+        state = controller.step(
+            {}, [READY, odometry(0, 0)],
+            1.0 + BOX_CAPTURE_WAIT_S)
+        self.assertEqual(state, "complete")
+
+    def test_capture_stop_timeout_faults_without_zero_odometry(self):
+        gateway = FakeGateway()
+        controller = MaterialsApproachController(
+            gateway, motion_id_factory=lambda: 42, capture_box=True)
+        controller.status_ready = True
+        controller.last_status_at = 1.0
+        controller.state = "capture_waiting_stop"
+        controller.capture_stop_started_at = 1.0
+
+        state = controller.step(
+            {}, [READY], 1.0 + BOX_CAPTURE_STOP_TIMEOUT_S)
+        self.assertEqual(state, "fault")
+        self.assertIn("confirm stopped", controller.failure)
+        self.assertEqual(gateway.actuators, [])
+
     def test_gateway_fault_cancels_and_latches_controller_fault(self):
         self.controller.status_ready = True
         state = self.controller.step(
@@ -709,7 +1166,12 @@ class TriggeredDepthStopHandshakeTests(unittest.TestCase):
                 observation(2 + index, "aligned", now),
                 [READY, odometry(0, 0)], now)
         self.result.write_text(
-            json.dumps({"status": "confirmed", "z_m": 0.80}),
+            json.dumps({
+                "status": "confirmed",
+                "timestamp": time.time(),
+                "target_name": "ordinary_green_cube",
+                "z_m": 0.80,
+            }),
             encoding="utf-8")
 
         state = self.controller.step({}, [READY], 1.25)
@@ -718,6 +1180,82 @@ class TriggeredDepthStopHandshakeTests(unittest.TestCase):
             self.gateway.distances,
             [(42, 500, DISTANCE_MAXIMUM_SPEED_MM_S)])
         self.assertFalse(self.ready.exists())
+
+    def test_entering_settle_removes_previous_depth_result(self):
+        self.result.write_text(
+            json.dumps({
+                "status": "confirmed",
+                "timestamp": time.time() - 60.0,
+                "target_name": "ordinary_green_cube",
+                "z_m": 0.195,
+            }),
+            encoding="utf-8")
+
+        state = self.controller.step(
+            observation(1, "aligned", 1.0), [READY], 1.0)
+        self.assertEqual(state, "settling")
+        self.assertFalse(self.result.exists())
+
+    def test_late_stale_result_is_ignored_until_current_result_arrives(self):
+        self.request.touch()
+        self.controller.step(
+            observation(1, "aligned", 1.0), [READY], 1.0)
+        for index in range(3):
+            now = 1.05 + index * 0.05
+            self.controller.step(
+                observation(2 + index, "aligned", now),
+                [READY, odometry(0, 0)], now)
+        self.assertEqual(self.controller.state, "measuring")
+
+        self.result.write_text(
+            json.dumps({
+                "status": "confirmed",
+                "timestamp": (
+                    self.controller.depth_result_not_before_wall_s - 1.0),
+                "target_name": "ordinary_green_cube",
+                "z_m": 0.195,
+            }),
+            encoding="utf-8")
+        state = self.controller.step({}, [READY], 1.25)
+        self.assertEqual(state, "measuring")
+        self.assertEqual(self.gateway.distances, [])
+
+        self.result.write_text(
+            json.dumps({
+                "status": "confirmed",
+                "timestamp": time.time(),
+                "target_name": "ordinary_green_cube",
+                "z_m": 0.50,
+            }),
+            encoding="utf-8")
+        state = self.controller.step({}, [READY], 1.30)
+        self.assertEqual(state, "approaching")
+        self.assertEqual(
+            self.gateway.distances,
+            [(42, 200, DISTANCE_MAXIMUM_SPEED_MM_S)])
+
+    def test_confirmed_depth_rejects_changed_target_identity(self):
+        self.request.touch()
+        self.controller.step(
+            observation(1, "aligned", 1.0), [READY], 1.0)
+        for index in range(3):
+            now = 1.05 + index * 0.05
+            self.controller.step(
+                observation(2 + index, "aligned", now),
+                [READY, odometry(0, 0)], now)
+        self.result.write_text(
+            json.dumps({
+                "status": "confirmed",
+                "timestamp": time.time(),
+                "target_name": "core_black_triangular_pyramid",
+                "z_m": 0.80,
+            }),
+            encoding="utf-8")
+
+        state = self.controller.step({}, [READY], 1.25)
+        self.assertEqual(state, "fault")
+        self.assertIn("identity changed", self.controller.failure)
+        self.assertEqual(self.gateway.distances, [])
 
     def test_stop_ready_is_not_written_before_launcher_request(self):
         self.controller.step(

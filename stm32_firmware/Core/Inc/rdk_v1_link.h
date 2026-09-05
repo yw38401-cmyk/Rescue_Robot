@@ -15,7 +15,8 @@ typedef enum
 {
   RDK_V1_MOTION_NONE = 0,
   RDK_V1_MOTION_VELOCITY = 1,
-  RDK_V1_MOTION_DISTANCE = 2
+  RDK_V1_MOTION_DISTANCE = 2,
+  RDK_V1_MOTION_PIVOT = 3
 } RdkV1MotionKind;
 
 typedef enum
@@ -38,6 +39,8 @@ typedef struct
   uint16_t motion_id;
   uint16_t distance_mm;
   uint16_t maximum_speed_mm_s;
+  int8_t pivot_direction;
+  uint16_t pivot_wheel_speed_mm_s;
 } RdkV1MotionCommand;
 
 typedef struct

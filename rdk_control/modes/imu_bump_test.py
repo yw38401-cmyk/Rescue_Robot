@@ -192,9 +192,9 @@ class ImuBumpTest:
             time.sleep(0.01)
         return samples
 
-    def drive_across_bumps(self, speed_mm_s: int,
-                           drive_seconds: float) -> list[ImuSample]:
-        """按固定时间直行；只用于有人值守摸底，不作为比赛距离动作。"""
+    def drive_timed_forward(self, speed_mm_s: int,
+                            drive_seconds: float) -> list[ImuSample]:
+        """按固定时间直行；只用于有人值守测试，不作为比赛距离动作。"""
         drive_deadline = time.monotonic() + drive_seconds
         drive_started = time.monotonic()
         next_command = time.monotonic()
@@ -264,6 +264,11 @@ class ImuBumpTest:
             time.sleep(0.01)
         self.gateway.estop(reason=0xB001, detail=1)
         raise TimeoutError("定时前进结束后5秒内未确认停车，已发送急停")
+
+    def drive_across_bumps(self, speed_mm_s: int,
+                           drive_seconds: float) -> list[ImuSample]:
+        """兼容原减速带测试名称，实际执行统一的有界定时直行。"""
+        return self.drive_timed_forward(speed_mm_s, drive_seconds)
 
 
 def positive_float(raw: str) -> float:

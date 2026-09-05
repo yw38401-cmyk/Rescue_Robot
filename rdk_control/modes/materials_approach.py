@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+from datetime import datetime
 import json
 import math
 import os
@@ -21,6 +22,11 @@ from urllib.request import Request, urlopen
 
 from gateway_client import GatewayClient
 
+try:
+    from .safe_zone_exit_b_test import SafeZoneExitBTest
+except ImportError:
+    from safe_zone_exit_b_test import SafeZoneExitBTest
+
 
 # Reuse the already-frozen remote-control commands. Do not duplicate chassis
 # calibration or PWM parameters on the RDK.
@@ -28,6 +34,30 @@ ALIGN_FORWARD_MM_S = 300
 ALIGN_REVERSE_MM_S = -300
 ALIGN_ANGULAR_DDEG_S = 600
 DISTANCE_MAXIMUM_SPEED_MM_S = 300
+
+# 固定摄像头没有看到普通物资时，使用已实测通过的原地差速旋转。
+# 方向-1表示向右（顺时针），800 mm/s轮缘速度按4.978 counts/mm换算
+# 为79.65 counts/20 ms，对应现场确认的80档；900 mm/s是90档上限。
+# 只有SEARCH网页连续发布两个不同序号的新鲜waiting帧才允许启动，最长
+# 12 s仍未找到就故障停车，避免视觉正常但场地中无目标时无限运动。
+SEARCH_PIVOT_DIRECTION = -1
+SEARCH_PIVOT_WHEEL_SPEED_MM_S = 800
+SEARCH_CONFIRM_SAMPLES = 2
+SEARCH_HARD_TIMEOUT_S = 12.0
+SEARCH_TARGET_NAME_PREFIX = "ordinary_"
+
+# C方案已经以900 mm/s、2.8 s、车体在安全区内直接朝45度摆放完成实车
+# 越障验证。这里只把同一组语义参数作为显式可选入口，默认材料模式仍不
+# 自动出区。出区结束后不发送cancel，直接衔接搜索速度，由STM32的S形
+# 速度层完成有界减速。
+SAFE_ZONE_EXIT_C_LINEAR_MM_S = 900
+SAFE_ZONE_EXIT_C_DURATION_S = 2.8
+
+# 首次满足90%覆盖和两帧确认后，车辆已经立即收到cancel。停车惯性可能让
+# 检测框短暂离开90%区域，因此在这段有界时间内锁存同一目标；目标身份
+# 变化仍立即撤销，超过宽限仍未完成零轮速/测深握手则重新搜索。DEPTH阶段
+# 会再次独立验证目标身份、危险颜色和距离。
+SETTLING_ALIGNMENT_GRACE_S = 1.5
 
 # 65 mm冻结参数中的实测滚动转向锚点。300 mm/s、60 deg/s按R=v/w
 # 计算只有286.5 mm，但STM32会把小半径请求钳到这些实测锚点，不能把
@@ -67,12 +97,41 @@ DEPTH_SPREAD_LIMIT_M = 0.08
 DEPTH_RESULT_TIMEOUT_S = 15.0
 APPROACH_DEADBAND_MM = 20
 APPROACH_TIMEOUT_MARGIN_S = 5.0
+# 方框舵机实物标定：PC0/JP307，105度为抬起姿态，125度为下放且不压地。
+# 围捕分两段：先停在300 mm并抬框，再前进到视觉给出的最终停距，最后
+# 下框。每次舵机动作前都必须重新确认连续三帧零轮速；运动前关闭舵机脉冲。
+# 当前协议没有舵机位置回读，因此等待窗口只能表示命令执行时间结束，不能
+# 冒充机构已经由传感器确认到位。
+BOX_ACTUATOR_ID = 1
+BOX_RAISE_STANDOFF_MM = 300
+# 视觉给出的standoff以相机光心为参考，不是方框的套取参考点。90 mm版
+# 实车完整动作后，用户确认方框仍至少需要再前进30 mm；因此围捕专用补偿
+# 当前取120 mm。该值只作用于已抬框后的第二段，不改变搜索、对中、测深或
+# 普通（不下框）接近。按10 cm视觉停距计算，目标位置会越过相机深度参考
+# 20 mm；这是用户确认的当前机械候选上限，不得继续自动增加。
+# TODO：用尺测量相机光心、方框套取基准和物块前沿的纵向偏置后替换画面值。
+BOX_CAPTURE_FORWARD_OFFSET_MM = 120
+BOX_CAPTURE_MAX_DEPTH_OVERRUN_MM = 20
+BOX_RAISE_TARGET_DDEG = 1050
+BOX_CAPTURE_TARGET_DDEG = 1250
+BOX_CAPTURE_RATE_DDEG_S = 50
+BOX_CAPTURE_COMMAND_PERIOD_S = 0.5
+BOX_RAISE_WAIT_S = 5.0
+BOX_CAPTURE_WAIT_S = 8.0
+BOX_CAPTURE_STOP_TIMEOUT_S = 5.0
+BOX_CAPTURE_ODOMETRY_MAX_AGE_S = 0.5
 ALIGNMENT_NO_PROGRESS_TIMEOUT_S = 5.0
 ALIGNMENT_HARD_TIMEOUT_S = 15.0
 ALIGNMENT_ERROR_PROGRESS_RATIO = 0.10
 ALIGNMENT_COVERAGE_PROGRESS = 0.02
 MIN_BOX_INSIDE_RATIO = 0.90
 MIN_ALIGN_CONFIRM_FRAMES = 2
+
+# SEARCH视觉允许目标跟踪中偶发一帧检测缺失。控制端在这段短窗口内立即
+# 停车，但保留同一目标已经收集的规划样本或对准进度，避免一帧waiting
+# 把三帧规划反复清零。窗口只接受新鲜、明确无目标的SEARCH waiting帧；
+# 危险/非普通类别、目标身份变化和过期观测仍立即撤销本轮目标。
+TARGET_REACQUIRE_GRACE_S = 0.30
 
 # The current formal STM32 implementation publishes these bits in remote mode:
 # heartbeat online, remote start/motion latch, IMU ready, battery sample valid.
@@ -85,17 +144,31 @@ class PlanningDiagnosisGateway:
 
     def __init__(self) -> None:
         self.commands: list[tuple[int, int, bool]] = []
+        self.pivots: list[tuple[int, int, bool]] = []
         self.distances: list[tuple[int, int, int]] = []
+        self.actuators: list[tuple[int, int, int, int]] = []
         self.cancel_count = 0
 
     def send_command(self, linear: int, angular: int, deadman: bool) -> None:
         self.commands.append((linear, angular, deadman))
+
+    def send_pivot(
+            self, direction: int, wheel_speed_mm_s: int,
+            deadman: bool) -> None:
+        self.pivots.append((direction, wheel_speed_mm_s, deadman))
 
     def send_distance(
             self, motion_id: int, distance_mm: int,
             maximum_speed_mm_s: int) -> None:
         self.distances.append(
             (motion_id, distance_mm, maximum_speed_mm_s))
+
+    def send_actuator(
+            self, actuator_id: int, control_mode: int,
+            target_ddeg: int, maximum_rate_ddeg_s: int) -> None:
+        self.actuators.append((
+            actuator_id, control_mode, target_ddeg,
+            maximum_rate_ddeg_s))
 
     def cancel(self) -> None:
         self.cancel_count += 1
@@ -253,9 +326,9 @@ def choose_alignment_linear_mm_s(
 class MaterialsApproachController:
     """One-shot SEARCH -> align -> measure -> approach state machine.
 
-    SEARCH is intentionally stationary until field-boundary perception or a
-    mechanically verified gimbal scan is available.  It must never invent a
-    blind chassis patrol merely because the target is outside the camera view.
+    SEARCH uses one bounded, low-speed rolling differential arc only while the
+    visual SEARCH stream and the formal gateway are both fresh.  It stops as
+    soon as an ordinary target appears, or on stale/invalid perception.
     """
 
     def __init__(
@@ -263,22 +336,40 @@ class MaterialsApproachController:
             motion_id_factory: Callable[[], int] | None = None,
             stop_request_file: Path | None = None,
             stop_ready_file: Path | None = None,
-            depth_result_file: Path | None = None) -> None:
+            depth_result_file: Path | None = None,
+            safe_zone_exit_c: bool = False,
+            capture_box: bool = False,
+            capture_forward_offset_mm: int =
+            BOX_CAPTURE_FORWARD_OFFSET_MM) -> None:
         self.gateway = gateway
         self.motion_id_factory = motion_id_factory or self._default_motion_id
-        self.state = "searching"
+        self.safe_zone_exit_c = bool(safe_zone_exit_c)
+        self.capture_box = bool(capture_box)
+        self.capture_forward_offset_mm = int(capture_forward_offset_mm)
+        if not 0 <= self.capture_forward_offset_mm <= 200:
+            raise ValueError(
+                "capture forward offset must be within 0..200 mm")
+        self.state = (
+            "exiting_safe_zone" if self.safe_zone_exit_c else "searching")
+        self.safe_zone_exit_started_at = 0.0
         self.status_ready = False
         self.last_status_at = float("-inf")
         self.last_left_speed = 0
         self.last_right_speed = 0
+        self.last_odometry_at = float("-inf")
         self.settled_samples = 0
         self.settling_started_at = 0.0
+        self.settling_alignment_deadline = 0.0
+        self.search_confirm_samples = 0
+        self.search_last_sequence = -1
+        self.search_started_at = 0.0
         self.planning_angles_deg: deque[float] = deque(
             maxlen=PLANNING_CONFIRM_SAMPLES)
         self.planning_depths_m: deque[float] = deque(
             maxlen=PLANNING_CONFIRM_SAMPLES)
         self.planning_target_name = ""
         self.planning_last_sequence = -1
+        self.target_last_seen_at = float("-inf")
         self.depth_samples: deque[float] = deque(
             maxlen=DEPTH_CONFIRM_SAMPLES)
         self.last_observation_sequence = -1
@@ -295,15 +386,27 @@ class MaterialsApproachController:
         self.reverse_recovery_attempted = False
         self.motion_id = 0
         self.distance_mm = 0
+        self.total_commanded_distance_mm = 0
+        self.measured_depth_mm: int | None = None
         self.approach_deadline = 0.0
         self.motion_seen = False
+        self.capture_box_prepared = False
+        self.capture_final_distance_mm = 0
+        self.capture_stop_started_at = 0.0
+        self.capture_started_at = 0.0
+        self.capture_next_command_at = 0.0
+        self.capture_commanded = False
         self.failure = ""
         self.stop_request_file = stop_request_file
         self.stop_ready_file = stop_ready_file
         self.depth_result_file = depth_result_file
         self.depth_started_at = 0.0
+        self.depth_result_not_before_wall_s = 0.0
         self.locked_standoff_mm = 0
         self._remove_file(self.stop_ready_file)
+        # A confirmed result belongs to exactly one stop/depth handshake.
+        # Never let a previous materials-approach process consume it.
+        self._remove_file(self.depth_result_file)
 
     @staticmethod
     def _remove_file(path: Path | None) -> None:
@@ -329,6 +432,13 @@ class MaterialsApproachController:
             or self.stop_request_file.exists()
         )
 
+    def _prepare_depth_handshake(self) -> None:
+        """Invalidate every result produced before the current target lock."""
+        self.depth_result_not_before_wall_s = time.time()
+        self.measured_depth_mm = None
+        self._remove_file(self.stop_ready_file)
+        self._remove_file(self.depth_result_file)
+
     def _read_depth_result(self) -> dict[str, Any] | None:
         if self.depth_result_file is None:
             return None
@@ -353,6 +463,11 @@ class MaterialsApproachController:
         self.reverse_started_at = 0.0
         self.reverse_clearance_mm = 0.0
 
+    def _reset_search_motion(self) -> None:
+        self.search_confirm_samples = 0
+        self.search_last_sequence = -1
+        self.search_started_at = 0.0
+
     def _reset_planning(self) -> None:
         self.planning_angles_deg.clear()
         self.planning_depths_m.clear()
@@ -367,10 +482,91 @@ class MaterialsApproachController:
         self.alignment_best_error_ratio = float("inf")
         self.alignment_best_coverage = 0.0
         self.alignment_target_name = ""
+        self.target_last_seen_at = float("-inf")
         self.reverse_recovery_attempted = False
         self.depth_started_at = 0.0
         self.locked_standoff_mm = 0
         self._remove_file(self.stop_ready_file)
+        self._remove_file(self.depth_result_file)
+
+    def _start_distance_action(self, distance_mm: int, now: float) -> str:
+        """Start one bounded STM32 distance action with a fresh action id."""
+        if distance_mm <= APPROACH_DEADBAND_MM:
+            return self._finish_approach(now)
+        if distance_mm > 4000:
+            self._fail("measured approach distance exceeds 4000 mm")
+            return self.state
+        previous_motion_id = self.motion_id
+        motion_id = self.motion_id_factory()
+        if not 1 <= motion_id <= 0xFFFF:
+            self._fail("motion id factory returned an invalid id")
+            return self.state
+        if motion_id == previous_motion_id:
+            motion_id = 1 if motion_id == 0xFFFF else motion_id + 1
+        self.motion_id = motion_id
+        self.distance_mm = int(distance_mm)
+        self.total_commanded_distance_mm += self.distance_mm
+        self.motion_seen = False
+        self.settled_samples = 0
+        self.approach_deadline = (
+            now + distance_mm / 80.0 + APPROACH_TIMEOUT_MARGIN_S)
+        self._remove_file(self.stop_ready_file)
+        self.gateway.send_distance(
+            self.motion_id, self.distance_mm,
+            DISTANCE_MAXIMUM_SPEED_MM_S)
+        self.state = "approaching"
+        return self.state
+
+    def _start_approach_plan(
+            self, final_distance_mm: int, now: float) -> str:
+        """Split capture motion at 300 mm; normal approach remains one leg."""
+        final_distance_mm = max(0, int(final_distance_mm))
+        self.total_commanded_distance_mm = 0
+        if not self.capture_box:
+            return self._start_distance_action(final_distance_mm, now)
+
+        if self.measured_depth_mm is None:
+            self._fail("capture approach has no measured depth")
+            return self.state
+        maximum_capture_distance_mm = (
+            self.measured_depth_mm + BOX_CAPTURE_MAX_DEPTH_OVERRUN_MM)
+        final_distance_mm = min(
+            final_distance_mm + self.capture_forward_offset_mm,
+            maximum_capture_distance_mm,
+        )
+        first_leg_mm = max(
+            0, self.measured_depth_mm - BOX_RAISE_STANDOFF_MM)
+        if first_leg_mm <= APPROACH_DEADBAND_MM:
+            first_leg_mm = 0
+        self.capture_final_distance_mm = max(
+            0, final_distance_mm - first_leg_mm)
+        if first_leg_mm == 0:
+            return self._begin_box_raise(now)
+        return self._start_distance_action(first_leg_mm, now)
+
+    def _begin_box_raise(self, now: float) -> str:
+        """Park at 300 mm and wait for real zero speed before raising."""
+        self._cancel()
+        self.state = "capture_raise_waiting_stop"
+        self.settled_samples = 0
+        self.capture_stop_started_at = now
+        return self.state
+
+    def _finish_approach(self, now: float) -> str:
+        """Advance the normal or explicitly enabled two-stage capture flow."""
+        self._cancel()
+        if not self.capture_box:
+            self.state = "complete"
+            return self.state
+        if not self.capture_box_prepared:
+            return self._begin_box_raise(now)
+        self.state = "capture_waiting_stop"
+        self.settled_samples = 0
+        self.capture_stop_started_at = now
+        self.capture_started_at = 0.0
+        self.capture_next_command_at = 0.0
+        self.capture_commanded = False
+        return self.state
 
     def _collect_planning_sample(
             self, observation: dict[str, Any]) -> bool:
@@ -525,6 +721,7 @@ class MaterialsApproachController:
                     and "right_speed_mm_s" in message):
                 self.last_left_speed = int(message["left_speed_mm_s"])
                 self.last_right_speed = int(message["right_speed_mm_s"])
+                self.last_odometry_at = now
                 maximum_speed = max(
                     abs(self.last_left_speed), abs(self.last_right_speed))
                 moving = maximum_speed > MOVING_SPEED_MM_S
@@ -543,8 +740,163 @@ class MaterialsApproachController:
             observation_is_fresh(observation, now)
             and observation.get("state") in ("left", "right", "aligned")
             and isinstance(observation.get("name"), str)
-            and bool(observation.get("name"))
+            and observation["name"].startswith(SEARCH_TARGET_NAME_PREFIX)
         )
+
+    def _fresh_search_waiting(
+            self, observation: dict[str, Any], now: float) -> bool:
+        """Accept live SEARCH frames that contain no eligible ordinary target."""
+        try:
+            sequence = int(observation["observation_sequence"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        common_valid = (
+            sequence >= 0
+            and observation_is_fresh(observation, now)
+            and observation.get("operation_mode") == "search"
+        )
+        if not common_valid:
+            return False
+        if observation.get("state") == "waiting":
+            return (
+                observation.get("aligned") is False
+                and not observation.get("name")
+            )
+        target_name = observation.get("name")
+        return (
+            observation.get("state") in ("left", "right", "aligned")
+            and isinstance(target_name, str)
+            and bool(target_name)
+            and not target_name.startswith(SEARCH_TARGET_NAME_PREFIX)
+        )
+
+    def _fresh_empty_search_frame(
+            self, observation: dict[str, Any], now: float) -> bool:
+        """Return true only for a fresh SEARCH frame with no detected target."""
+        return (
+            observation_is_fresh(observation, now)
+            and observation.get("operation_mode") == "search"
+            and observation.get("state") == "waiting"
+            and observation.get("aligned") is False
+            and not observation.get("name")
+        )
+
+    def _hold_for_target_reacquire(
+            self, observation: dict[str, Any], now: float) -> bool:
+        """Stop on a brief empty frame without discarding a known target."""
+        target_context_exists = (
+            (self.state == "planning" and bool(self.planning_target_name))
+            or (self.state == "aligning" and bool(self.alignment_target_name))
+        )
+        within_grace = (
+            now - self.target_last_seen_at <= TARGET_REACQUIRE_GRACE_S)
+        if not target_context_exists or not within_grace:
+            return False
+        if not self._fresh_empty_search_frame(observation, now):
+            return False
+        self._cancel()
+        return True
+
+    def observation_diagnostic(
+            self, observation: dict[str, Any], now: float) -> str:
+        """Build a compact transition-only diagnosis for field logs."""
+        state = str(observation.get("state", "missing"))
+        name = str(observation.get("name") or "-")
+        sequence = observation.get("observation_sequence", "-")
+        try:
+            observed_at = float(observation["observed_monotonic_s"])
+            age_ms = int(round(max(0.0, now - observed_at) * 1000.0))
+        except (KeyError, TypeError, ValueError):
+            age_ms = -1
+        try:
+            coverage = float(observation["box_inside_ratio"])
+            coverage_text = f"{coverage:.3f}"
+        except (KeyError, TypeError, ValueError):
+            coverage_text = "-"
+        confirm_count = observation.get("confirm_count", "-")
+        if self.stop_request_file is None:
+            stop_request_text = "internal"
+        else:
+            stop_request_text = (
+                "1" if self.stop_request_file.exists() else "0")
+        return (
+            f"obs={state},name={name},seq={sequence},age_ms={age_ms},"
+            f"plan={len(self.planning_angles_deg)}/{PLANNING_CONFIRM_SAMPLES},"
+            f"coverage={coverage_text},confirm={confirm_count},"
+            f"wheel_stop={self.settled_samples}/{SETTLED_SAMPLES},"
+            f"stop_request={stop_request_text}"
+        )
+
+    def _step_search(
+            self, observation: dict[str, Any], now: float) -> str:
+        """Confirm live no-target frames, then refresh bounded pivot search."""
+        sequence = int(observation["observation_sequence"])
+        if sequence != self.search_last_sequence:
+            self.search_last_sequence = sequence
+            self.search_confirm_samples = min(
+                SEARCH_CONFIRM_SAMPLES,
+                self.search_confirm_samples + 1,
+            )
+
+        if self.search_confirm_samples < SEARCH_CONFIRM_SAMPLES:
+            self._cancel()
+            return self.state
+
+        if self.search_started_at == 0.0:
+            self.search_started_at = now
+        if now - self.search_started_at >= SEARCH_HARD_TIMEOUT_S:
+            self._fail(
+                "ordinary target not found within 12 seconds of search")
+            return self.state
+
+        self.gateway.send_pivot(
+            SEARCH_PIVOT_DIRECTION,
+            SEARCH_PIVOT_WHEEL_SPEED_MM_S,
+            True,
+        )
+        return self.state
+
+    def _observe_search_waiting_during_exit(
+            self, observation: dict[str, Any], now: float) -> None:
+        """Pre-arm search freshness without changing the exit command."""
+        if not self._fresh_search_waiting(observation, now):
+            self._reset_search_motion()
+            return
+        sequence = int(observation["observation_sequence"])
+        if sequence == self.search_last_sequence:
+            return
+        self.search_last_sequence = sequence
+        self.search_confirm_samples = min(
+            SEARCH_CONFIRM_SAMPLES,
+            self.search_confirm_samples + 1,
+        )
+
+    def _send_continuous_planning_arc(
+            self, observation: dict[str, Any]) -> bool:
+        """Keep C-mode moving while three target frames are confirmed."""
+        direction = observation.get("state")
+        try:
+            angle_deg = float(observation["angle_deg"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        if not math.isfinite(angle_deg):
+            return False
+        angle_matches_side = (
+            (direction == "left" and angle_deg < 0.0)
+            or (direction == "right" and angle_deg > 0.0)
+        )
+        if not angle_matches_side:
+            return False
+        self.alignment_linear_mm_s = ALIGN_FORWARD_MM_S
+        angular_target = compute_alignment_angular_target(observation)
+        self.alignment_angular_ddeg_s = slew_alignment_angular(
+            self.alignment_angular_ddeg_s, angular_target)
+        self.gateway.send_command(
+            self.alignment_linear_mm_s,
+            self.alignment_angular_ddeg_s,
+            True,
+        )
+        return True
 
     def step(
             self, observation: dict[str, Any],
@@ -557,16 +909,48 @@ class MaterialsApproachController:
             self.status_ready = False
         if not self.status_ready:
             self._cancel()
+            self._reset_search_motion()
             self._reset_alignment_attempt()
-            self.state = "searching"
+            if self.state in (
+                    "capture_raise_waiting_stop", "capture_raising",
+                    "capture_waiting_stop", "capturing"):
+                self._fail("gateway status lost during box capture")
+            elif (
+                    self.state == "exiting_safe_zone"
+                    and self.safe_zone_exit_started_at > 0.0):
+                self._fail("gateway status lost during safe-zone exit")
+            elif self.safe_zone_exit_c:
+                self.state = "exiting_safe_zone"
+            else:
+                self.state = "searching"
             return self.state
+
+        if self.state == "exiting_safe_zone":
+            if self.safe_zone_exit_started_at == 0.0:
+                self.safe_zone_exit_started_at = now
+            self._observe_search_waiting_during_exit(observation, now)
+            elapsed_s = now - self.safe_zone_exit_started_at
+            if elapsed_s < SAFE_ZONE_EXIT_C_DURATION_S:
+                self.gateway.send_command(
+                    SAFE_ZONE_EXIT_C_LINEAR_MM_S, 0, True)
+                return self.state
+            # 不先cancel：若视觉仍确认无目标，下面会在同一控制周期直接
+            # 发送低速搜索弧线；若已有目标，则按既有规划逻辑立即停车锁定。
+            self.state = "searching"
 
         if self.state in ("searching", "planning", "aligning"):
             if not self._fresh_target(observation, now):
-                self._cancel()
+                if self._hold_for_target_reacquire(observation, now):
+                    return self.state
                 self._reset_alignment_attempt()
                 self.state = "searching"
+                if self._fresh_search_waiting(observation, now):
+                    return self._step_search(observation, now)
+                self._cancel()
+                self._reset_search_motion()
                 return self.state
+            self.target_last_seen_at = now
+            self._reset_search_motion()
             direction = observation["state"]
             if observation_alignment_confirmed(observation):
                 self._cancel()
@@ -577,6 +961,9 @@ class MaterialsApproachController:
                 self.depth_samples.clear()
                 self.locked_target_name = str(observation["name"])
                 self.locked_standoff_mm = int(observation["standoff_mm"])
+                self._prepare_depth_handshake()
+                self.settling_alignment_deadline = (
+                    now + SETTLING_ALIGNMENT_GRACE_S)
                 self.alignment_progress_at = now
                 return self.state
             if direction == "aligned":
@@ -586,11 +973,20 @@ class MaterialsApproachController:
                 return self.state
 
             if self.state in ("searching", "planning"):
-                self._cancel()
                 if not self._collect_planning_sample(observation):
+                    if (
+                            not self.safe_zone_exit_c
+                            or not self._send_continuous_planning_arc(
+                                observation)):
+                        self._cancel()
                     self.state = "planning"
                     return self.state
                 if len(self.planning_angles_deg) < PLANNING_CONFIRM_SAMPLES:
+                    if (
+                            not self.safe_zone_exit_c
+                            or not self._send_continuous_planning_arc(
+                                observation)):
+                        self._cancel()
                     self.state = "planning"
                     return self.state
                 if not self._begin_alignment_from_plan(observation, now):
@@ -685,6 +1081,10 @@ class MaterialsApproachController:
                 self.state = "settling"
                 self.settled_samples = 0
                 self.locked_target_name = str(observation["name"])
+                self.locked_standoff_mm = int(observation["standoff_mm"])
+                self._prepare_depth_handshake()
+                self.settling_alignment_deadline = (
+                    now + SETTLING_ALIGNMENT_GRACE_S)
                 self.depth_samples.clear()
                 return self.state
             if now - self.settling_started_at < SETTLE_HOLD_S:
@@ -699,18 +1099,36 @@ class MaterialsApproachController:
 
         if self.state == "settling":
             self._cancel()
-            if (
-                    not self._fresh_target(observation, now)
-                    or not observation_alignment_confirmed(observation)
-                    or observation.get("name") != self.locked_target_name):
+            fresh_target = self._fresh_target(observation, now)
+            target_changed = (
+                fresh_target
+                and observation.get("name") != self.locked_target_name
+            )
+            if target_changed:
                 self.state = "searching"
-                self._reset_alignment_motion()
+                self._reset_alignment_attempt()
                 self.settled_samples = 0
+                return self.state
+            if (
+                    fresh_target
+                    and observation.get("name") == self.locked_target_name
+                    and observation_alignment_confirmed(observation)):
+                self.settling_alignment_deadline = (
+                    now + SETTLING_ALIGNMENT_GRACE_S)
+            if now > self.settling_alignment_deadline:
+                self.state = "searching"
                 if (
-                        not self._fresh_target(observation, now)
-                        or observation.get("name")
-                        != self.locked_target_name):
+                        fresh_target
+                        and observation.get("name")
+                        == self.locked_target_name):
+                    # 同一目标只是没有重新进入90%区域：允许重新修正，
+                    # 但保留本轮alignment_started_at，不能借停车宽限
+                    # 重置15 s总硬上限并无限循环。
+                    self._reset_alignment_motion()
+                    self._reset_planning()
+                else:
                     self._reset_alignment_attempt()
+                self.settled_samples = 0
                 return self.state
             odometry_confirmed = self.settled_samples >= SETTLED_SAMPLES
             if odometry_confirmed and self._stop_was_requested():
@@ -732,11 +1150,29 @@ class MaterialsApproachController:
                     if now - self.depth_started_at >= DEPTH_RESULT_TIMEOUT_S:
                         self._fail("triggered depth result timed out")
                     return self.state
+                try:
+                    result_timestamp = float(result["timestamp"])
+                except (KeyError, TypeError, ValueError):
+                    self._fail("triggered depth result has no valid timestamp")
+                    return self.state
+                if (
+                        not math.isfinite(result_timestamp)
+                        or result_timestamp
+                        < self.depth_result_not_before_wall_s):
+                    # A late writer from the previous handshake may recreate
+                    # the old file after cleanup.  Ignore it until the current
+                    # depth burst atomically replaces the file or times out.
+                    if now - self.depth_started_at >= DEPTH_RESULT_TIMEOUT_S:
+                        self._fail("triggered depth result remained stale")
+                    return self.state
                 status = str(result.get("status", ""))
                 if status != "confirmed":
                     if status in (
                             "hazard_rejected", "pipeline_error", "timeout"):
                         self._fail(f"triggered depth failed: {status}")
+                    return self.state
+                if result.get("target_name") != self.locked_target_name:
+                    self._fail("triggered depth target identity changed")
                     return self.state
                 try:
                     depth_m = float(result["z_m"])
@@ -746,27 +1182,8 @@ class MaterialsApproachController:
                 except (KeyError, TypeError, ValueError):
                     self._fail("triggered depth result is invalid")
                     return self.state
-                if distance_mm <= APPROACH_DEADBAND_MM:
-                    self.state = "complete"
-                    return self.state
-                if distance_mm > 4000:
-                    self._fail("measured approach distance exceeds 4000 mm")
-                    return self.state
-                self.motion_id = self.motion_id_factory()
-                if not 1 <= self.motion_id <= 0xFFFF:
-                    self._fail("motion id factory returned an invalid id")
-                    return self.state
-                self.distance_mm = distance_mm
-                self.motion_seen = False
-                self.settled_samples = 0
-                self.approach_deadline = (
-                    now + distance_mm / 80.0 + APPROACH_TIMEOUT_MARGIN_S)
-                self._remove_file(self.stop_ready_file)
-                self.gateway.send_distance(
-                    self.motion_id, distance_mm,
-                    DISTANCE_MAXIMUM_SPEED_MM_S)
-                self.state = "approaching"
-                return self.state
+                self.measured_depth_mm = int(round(depth_m * 1000.0))
+                return self._start_approach_plan(distance_mm, now)
             if (
                     not self._fresh_target(observation, now)
                     or not observation_alignment_confirmed(observation)
@@ -793,26 +1210,10 @@ class MaterialsApproachController:
             except ValueError:
                 self.depth_samples.clear()
                 return self.state
-            if distance_mm <= APPROACH_DEADBAND_MM:
-                self._cancel()
-                self.state = "complete"
-                return self.state
-            if distance_mm > 4000:
-                self._fail("measured approach distance exceeds 4000 mm")
-                return self.state
-            self.motion_id = self.motion_id_factory()
-            if not 1 <= self.motion_id <= 0xFFFF:
-                self._fail("motion id factory returned an invalid id")
-                return self.state
-            self.distance_mm = distance_mm
-            self.motion_seen = False
-            self.settled_samples = 0
-            self.approach_deadline = (
-                now + distance_mm / 80.0 + APPROACH_TIMEOUT_MARGIN_S)
-            self.gateway.send_distance(
-                self.motion_id, distance_mm, DISTANCE_MAXIMUM_SPEED_MM_S)
-            self.state = "approaching"
-            return self.state
+            self.measured_depth_mm = int(round(
+                sorted(self.depth_samples)[len(self.depth_samples) // 2]
+                * 1000.0))
+            return self._start_approach_plan(distance_mm, now)
 
         if self.state == "approaching":
             if now >= self.approach_deadline:
@@ -821,15 +1222,111 @@ class MaterialsApproachController:
                 # an action-complete event. Release the identical action after
                 # a worst-case 80 mm/s observation window; any STM32 fault is
                 # still forwarded and handled above before this point.
-                self._cancel()
-                self.state = "complete"
-                return self.state
+                return self._finish_approach(now)
             self.gateway.send_distance(
                 self.motion_id,
                 self.distance_mm,
                 DISTANCE_MAXIMUM_SPEED_MM_S)
             if self.motion_seen and self.settled_samples >= SETTLED_SAMPLES:
-                self._cancel()
+                return self._finish_approach(now)
+            return self.state
+
+        if self.state == "capture_raise_waiting_stop":
+            self._cancel()
+            if now - self.capture_stop_started_at >= BOX_CAPTURE_STOP_TIMEOUT_S:
+                self._fail(
+                    "chassis did not confirm stopped before raising box")
+                return self.state
+            if self.settled_samples < SETTLED_SAMPLES:
+                return self.state
+            self.gateway.send_actuator(
+                BOX_ACTUATOR_ID,
+                1,
+                BOX_RAISE_TARGET_DDEG,
+                BOX_CAPTURE_RATE_DDEG_S,
+            )
+            self.capture_started_at = now
+            self.capture_next_command_at = (
+                now + BOX_CAPTURE_COMMAND_PERIOD_S)
+            self.state = "capture_raising"
+            return self.state
+
+        if self.state == "capture_raising":
+            self._cancel()
+            if now - self.last_odometry_at > BOX_CAPTURE_ODOMETRY_MAX_AGE_S:
+                self._fail("odometry became stale while raising capture box")
+                return self.state
+            chassis_moving = (
+                abs(self.last_left_speed) > SETTLED_SPEED_MM_S
+                or abs(self.last_right_speed) > SETTLED_SPEED_MM_S
+            )
+            if chassis_moving:
+                self._fail("chassis moved while raising capture box")
+                return self.state
+            if now >= self.capture_next_command_at:
+                self.gateway.send_actuator(
+                    BOX_ACTUATOR_ID,
+                    1,
+                    BOX_RAISE_TARGET_DDEG,
+                    BOX_CAPTURE_RATE_DDEG_S,
+                )
+                self.capture_next_command_at = (
+                    now + BOX_CAPTURE_COMMAND_PERIOD_S)
+            if now - self.capture_started_at < BOX_RAISE_WAIT_S:
+                return self.state
+
+            # The servo has no position feedback.  End its pulse window before
+            # allowing the second chassis distance action to start.
+            self.gateway.send_actuator(BOX_ACTUATOR_ID, 0, 0, 0)
+            self.capture_box_prepared = True
+            final_leg_mm = self.capture_final_distance_mm
+            if final_leg_mm <= APPROACH_DEADBAND_MM:
+                return self._finish_approach(now)
+            return self._start_distance_action(final_leg_mm, now)
+
+        if self.state == "capture_waiting_stop":
+            self._cancel()
+            if now - self.capture_stop_started_at >= BOX_CAPTURE_STOP_TIMEOUT_S:
+                self._fail(
+                    "chassis did not confirm stopped before box capture")
+                return self.state
+            if self.settled_samples < SETTLED_SAMPLES:
+                return self.state
+            self.gateway.send_actuator(
+                BOX_ACTUATOR_ID,
+                1,
+                BOX_CAPTURE_TARGET_DDEG,
+                BOX_CAPTURE_RATE_DDEG_S,
+            )
+            self.capture_commanded = True
+            self.capture_started_at = now
+            self.capture_next_command_at = (
+                now + BOX_CAPTURE_COMMAND_PERIOD_S)
+            self.state = "capturing"
+            return self.state
+
+        if self.state == "capturing":
+            self._cancel()
+            if now - self.last_odometry_at > BOX_CAPTURE_ODOMETRY_MAX_AGE_S:
+                self._fail("odometry became stale while lowering capture box")
+                return self.state
+            chassis_moving = (
+                abs(self.last_left_speed) > SETTLED_SPEED_MM_S
+                or abs(self.last_right_speed) > SETTLED_SPEED_MM_S
+            )
+            if chassis_moving:
+                self._fail("chassis moved while lowering capture box")
+                return self.state
+            if now >= self.capture_next_command_at:
+                self.gateway.send_actuator(
+                    BOX_ACTUATOR_ID,
+                    1,
+                    BOX_CAPTURE_TARGET_DDEG,
+                    BOX_CAPTURE_RATE_DDEG_S,
+                )
+                self.capture_next_command_at = (
+                    now + BOX_CAPTURE_COMMAND_PERIOD_S)
+            if now - self.capture_started_at >= BOX_CAPTURE_WAIT_S:
                 self.state = "complete"
             return self.state
 
@@ -848,6 +1345,29 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--permit-motion", action="store_true",
         help="required acknowledgement for real chassis motion")
+    parser.add_argument(
+        "--capture-box", action="store_true",
+        help=(
+            "after approach and three fresh zero-speed samples, lower the "
+            "calibrated PC0 box from the manually prepared 105-degree pose "
+            "to 125 degrees"))
+    parser.add_argument(
+        "--capture-forward-offset-mm", type=int,
+        default=BOX_CAPTURE_FORWARD_OFFSET_MM,
+        help=(
+            "capture-only extra forward travel after the vision standoff; "
+            "must be within 0..200 mm"))
+    exit_group = parser.add_mutually_exclusive_group()
+    exit_group.add_argument(
+        "--safe-zone-exit-b", action="store_true",
+        help=(
+            "default perpendicular start: verified right pivot near 45 degrees, "
+            "then use the continuous 900 mm/s exit"))
+    exit_group.add_argument(
+        "--safe-zone-exit-c", action="store_true",
+        help=(
+            "start with the verified 45-degree C exit: "
+            "900 mm/s for 2.8 seconds"))
     parser.add_argument(
         "--diagnose", action="store_true",
         help="run vision/planning with an in-memory gateway and never control")
@@ -893,7 +1413,8 @@ def run_planning_diagnosis(alignment_url: str, duration_s: float) -> int:
         state = controller.step(observation, [simulated_ready], now)
         if state != last_state:
             print(
-                f"materials diagnosis: {last_state or 'start'} -> {state}",
+                f"materials diagnosis: {last_state or 'start'} -> {state}; "
+                f"{controller.observation_diagnostic(observation, now)}",
                 flush=True)
             last_state = state
         if gateway.commands:
@@ -901,6 +1422,14 @@ def run_planning_diagnosis(alignment_url: str, duration_s: float) -> int:
             print(
                 "materials diagnosis would send: "
                 f"linear={linear} mm/s, angular={angular / 10.0:+.1f} deg/s, "
+                f"deadman={deadman}",
+                flush=True)
+            return 0
+        if gateway.pivots:
+            direction, wheel_speed, deadman = gateway.pivots[-1]
+            print(
+                "materials diagnosis would send pivot: "
+                f"direction={direction:+d}, wheel_speed={wheel_speed} mm/s, "
                 f"deadman={deadman}",
                 flush=True)
             return 0
@@ -942,14 +1471,38 @@ def main() -> int:
     # lease intentionally uses remote semantics so PB3/PB4/PB5 are not involved.
     gateway = GatewayClient("remote", args.gateway)
     gateway.connect()
-    controller = MaterialsApproachController(
-        gateway,
-        stop_request_file=args.depth_stop_request_file,
-        stop_ready_file=args.depth_stop_ready_file,
-        depth_result_file=args.depth_result_file)
-    last_state = ""
-    last_observation: dict[str, Any] = {}
     try:
+        if args.safe_zone_exit_b:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            b_log_path = Path(
+                f"/home/sunrise/materials_safe_zone_exit_b_{stamp}.jsonl")
+            print(
+                "materials approach: start -> turning_safe_zone_b",
+                flush=True,
+            )
+            b_exit = SafeZoneExitBTest(gateway, b_log_path)
+            final_angle_deg = b_exit.execute_turn_and_settle()
+            print(f"B方案转向日志：{b_log_path}", flush=True)
+            print(
+                "materials approach: turning_safe_zone_b -> "
+                f"exiting_safe_zone (angle={final_angle_deg:.2f} deg)",
+                flush=True,
+            )
+
+        # B方案转向后已经处于已验证的45度朝向，直出阶段与C方案共用同一
+        # 连续视觉预读状态机。目标在出区中出现时可直接衔接规划转向；
+        # 未出现时则在出区结束的同一控制周期进入差速搜索。
+        continuous_exit = args.safe_zone_exit_b or args.safe_zone_exit_c
+        controller = MaterialsApproachController(
+            gateway,
+            stop_request_file=args.depth_stop_request_file,
+            stop_ready_file=args.depth_stop_ready_file,
+            depth_result_file=args.depth_result_file,
+            safe_zone_exit_c=continuous_exit,
+            capture_box=args.capture_box,
+            capture_forward_offset_mm=args.capture_forward_offset_mm)
+        last_state = "exiting_safe_zone" if args.safe_zone_exit_b else ""
+        last_observation: dict[str, Any] = {}
         while controller.state not in ("complete", "fault"):
             now = time.monotonic()
             if controller.state == "approaching":
@@ -965,23 +1518,35 @@ def main() -> int:
                 observation, gateway.receive_available(), now)
             if state != last_state:
                 print(
-                    f"materials approach: {last_state or 'start'} -> {state}",
+                    f"materials approach: {last_state or 'start'} -> {state}; "
+                    f"{controller.observation_diagnostic(observation, now)}",
                     flush=True)
                 last_state = state
             time.sleep(CONTROL_PERIOD_S)
         if controller.state == "fault":
             raise RuntimeError(
                 controller.failure or "materials approach fault")
+        measured_depth = (
+            "unknown" if controller.measured_depth_mm is None
+            else f"{controller.measured_depth_mm} mm")
         print(
-            f"materials approach complete: distance={controller.distance_mm} mm",
+            "materials approach complete: "
+            f"measured_depth={measured_depth}, "
+            f"commanded_distance={controller.total_commanded_distance_mm} mm, "
+            f"box_capture_commanded={controller.capture_commanded}",
             flush=True)
     finally:
         try:
             gateway.cancel()
         finally:
-            MaterialsApproachController._remove_file(
-                args.depth_stop_ready_file)
-            gateway.close()
+            try:
+                gateway.send_actuator(1, 0, 0, 0)
+            except (OSError, RuntimeError):
+                pass
+            finally:
+                MaterialsApproachController._remove_file(
+                    args.depth_stop_ready_file)
+                gateway.close()
     return 0
 
 

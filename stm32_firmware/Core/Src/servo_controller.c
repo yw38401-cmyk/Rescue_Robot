@@ -3,6 +3,8 @@
 #include "main.h"
 #include "tim.h"
 
+#include <stddef.h>
+
 #define SERVO_FRAME_US               20000U
 #define SERVO_ELECTRICAL_MIN_US        500U
 #define SERVO_ELECTRICAL_SPAN_US      2000U

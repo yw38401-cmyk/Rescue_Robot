@@ -26,8 +26,9 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 /* 独立电机架空调试模块，不接入正式机器人任务状态机。 */
-#include "motor_four_wheel_test.h"
+#include "straight_forward_3s_test.h"
 #include "motor_four_wheel_telemetry.h"
+#include "pivot_min_speed_test.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -102,11 +103,19 @@ int main(void)
   MX_UART5_Init();
   /* USER CODE BEGIN 2 */
   /* 外设初始化完成后启动四轮按键触发的3秒架空测试。 */
-  if (!MotorFour_Init())
+#ifdef PIVOT_MIN_SPEED_SWEEP
+  if (!PivotMinSpeed_Init())
   {
-    MotorFour_EmergencyStop();
+    PivotMinSpeed_EmergencyStop();
     Error_Handler();
   }
+#else
+  if (!StraightForward3s_Init())
+  {
+    StraightForward3s_EmergencyStop();
+    Error_Handler();
+  }
+#endif
   MotorFourTelemetry_Init();
   /* USER CODE END 2 */
 
@@ -117,7 +126,11 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    MotorFour_Task();
+#ifdef PIVOT_MIN_SPEED_SWEEP
+    PivotMinSpeed_Task();
+#else
+    StraightForward3s_Task();
+#endif
     MotorFourTelemetry_Task();
   }
   /* USER CODE END 3 */
@@ -184,7 +197,7 @@ void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
   /* 关闭中断并死循环前，先清零M1～M2全部PWM和方向输出。 */
-  MotorFour_EmergencyStop();
+  StraightForward3s_EmergencyStop();
   __disable_irq();
   while (1)
   {

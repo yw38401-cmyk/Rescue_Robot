@@ -1,6 +1,7 @@
 #include "motor_four_wheel_test.h"
 
 #include "tim.h"
+#include "pivot_min_speed_test.h"
 
 volatile MotorFourState g_motor_four_state = MOTOR_FOUR_WAITING_START;
 volatile uint32_t g_motor_four_elapsed_ms = 0U;
@@ -24,6 +25,7 @@ static volatile uint8_t s_m1_previous_ab;
 static volatile uint8_t s_m3_previous_ab;
 static volatile bool s_software_encoders_ready;
 
+#ifndef PIVOT_MIN_SPEED_SWEEP
 static const int8_t s_quadrature_delta[16] =
 {
    0, -1,  1,  0,
@@ -31,6 +33,7 @@ static const int8_t s_quadrature_delta[16] =
   -1,  0,  0,  1,
    0,  1, -1,  0
 };
+#endif
 
 static uint32_t AbsI32(int32_t value)
 {
@@ -57,6 +60,7 @@ static uint8_t ReadAb(GPIO_TypeDef *port, uint16_t pin_a, uint16_t pin_b)
   return state;
 }
 
+#ifndef PIVOT_MIN_SPEED_SWEEP
 static void DecodeSoftwareEncoder(volatile uint8_t *previous,
                                   uint8_t current,
                                   volatile int32_t *total,
@@ -82,7 +86,9 @@ static void DecodeSoftwareEncoder(volatile uint8_t *previous,
   }
   *previous = current;
 }
+#endif
 
+#ifndef PIVOT_MIN_SPEED_SWEEP
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
   if (!s_software_encoders_ready)
@@ -105,6 +111,12 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
                           &g_motor_four_invalid_m3);
   }
 }
+#else
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+  PivotMinSpeed_OnEncoderEdge(GPIO_Pin);
+}
+#endif
 
 static void StopAllOutputs(void)
 {

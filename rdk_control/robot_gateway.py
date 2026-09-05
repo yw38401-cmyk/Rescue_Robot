@@ -20,6 +20,7 @@ from protocol import (
     distance_frame,
     estop_frame,
     heartbeat_frame,
+    pivot_frame,
     start_ack_frame,
     team_confirm_frame,
     velocity_frame,
@@ -56,6 +57,7 @@ class GatewayState:
         self.angular_ddeg_s = 0
         self.motion_kind = "none"
         self.distance: tuple[int, int, int] | None = None
+        self.pivot: tuple[int, int] | None = None
         self.pending_actuators: deque[tuple[int, int, int, int]] = deque()
         self.pending_estop: tuple[int, int] | None = None
         self.estopped = False
@@ -73,6 +75,7 @@ class GatewayState:
         self.angular_ddeg_s = 0
         self.motion_kind = "none"
         self.distance = None
+        self.pivot = None
         self.ever_had_controller = True
 
     def detach(self) -> None:
@@ -81,6 +84,7 @@ class GatewayState:
         self.angular_ddeg_s = 0
         self.motion_kind = "none"
         self.distance = None
+        self.pivot = None
         self.pending_actuators.clear()
         self.pending_actuators.append((1, 0, 0, 0))
         self.pending_actuators.append((2, 0, 0, 0))
@@ -125,8 +129,31 @@ class GatewayState:
             self.motion_kind = "velocity" if deadman and (
                 linear != 0 or angular != 0) else "none"
             self.distance = None
+            self.pivot = None
             self.last_command_at = now
             return "command"
+
+        if message_type == "pivot":
+            direction = self._read_int(message, "direction")
+            wheel_speed = self._read_int(message, "wheel_speed_mm_s")
+            deadman = message.get("deadman")
+            if type(deadman) is not bool:
+                raise ValueError("deadman must be boolean")
+            if direction not in (-1, 1):
+                raise ValueError("pivot direction must be -1 or +1")
+            if not 800 <= wheel_speed <= 900:
+                raise ValueError("pivot wheel speed outside tested 800..900 mm/s")
+            if not deadman:
+                raise ValueError("pivot motion requires deadman")
+            if self.motion_kind == "distance":
+                raise ValueError("cancel distance action before pivot control")
+            self.linear_mm_s = 0
+            self.angular_ddeg_s = 0
+            self.pivot = (direction, wheel_speed)
+            self.motion_kind = "pivot"
+            self.distance = None
+            self.last_command_at = now
+            return "pivot"
 
         if message_type == "distance":
             motion_id = self._read_int(message, "motion_id")
@@ -139,11 +166,12 @@ class GatewayState:
             if not 80 <= maximum_speed <= 300:
                 raise ValueError("distance speed outside 80..300 mm/s")
             candidate = (motion_id, distance_mm, maximum_speed)
-            if self.motion_kind == "velocity":
-                raise ValueError("cancel velocity control before distance action")
+            if self.motion_kind in ("velocity", "pivot"):
+                raise ValueError("cancel active motion before distance action")
             if self.distance is not None and self.distance != candidate:
                 raise ValueError("active distance action is immutable")
             self.distance = candidate
+            self.pivot = None
             self.motion_kind = "distance"
             self.last_command_at = now
             return "distance"
@@ -179,6 +207,7 @@ class GatewayState:
             self.angular_ddeg_s = 0
             self.motion_kind = "none"
             self.distance = None
+            self.pivot = None
             self.last_command_at = now
             return message_type
 
@@ -189,6 +218,7 @@ class GatewayState:
             self.angular_ddeg_s = 0
             self.motion_kind = "none"
             self.distance = None
+            self.pivot = None
             self.pending_estop = (reason, detail)
             self.estopped = True
             self.pending_actuators.clear()
@@ -211,6 +241,7 @@ class GatewayState:
         self.angular_ddeg_s = 0
         self.motion_kind = "none"
         self.distance = None
+        self.pivot = None
         return True
 
 
@@ -244,7 +275,8 @@ class RobotGateway:
         self.last_loop_at = self.started_at
         self.max_loop_gap_ms = 0.0
         self.motion_command_changes = 0
-        self.last_logged_motion_command: tuple[int, int, str] | None = None
+        self.last_logged_motion_command: (
+            tuple[int, int, str, tuple[int, int] | None] | None) = None
         self.last_logged_heartbeat_state: tuple[bool, bool, str | None, bool] | None = None
 
     def log(self, text: str) -> None:
@@ -432,7 +464,7 @@ class RobotGateway:
             # 负责舵机/底盘隔离、显式运动许可和测试阶段安全检查。
             remote_control = ready and self.state.active_mode in (
                 "remote", "gamepad", "servo-test", "chassis-test",
-                "imu-bump-test")
+                "imu-bump-test", "straight-forward-3s")
             heartbeat_state = (
                 ready, remote_control, self.state.active_mode,
                 self.state.estopped)
@@ -485,19 +517,25 @@ class RobotGateway:
             motion_command = (
                 self.state.linear_mm_s,
                 self.state.angular_ddeg_s,
-                self.state.motion_kind)
+                self.state.motion_kind,
+                self.state.pivot)
             if motion_command != self.last_logged_motion_command:
                 self.log(
                     "motion_command "
                     f"linear={motion_command[0]} "
                     f"angular={motion_command[1]} "
-                    f"kind={motion_command[2]}")
+                    f"kind={motion_command[2]} "
+                    f"pivot={motion_command[3]}")
                 self.last_logged_motion_command = motion_command
                 self.motion_command_changes += 1
             if self.state.motion_kind == "distance" and self.state.distance:
                 motion_id, distance_mm, maximum_speed = self.state.distance
                 self.write_frame(distance_frame(
                     self.sequence, motion_id, distance_mm, maximum_speed))
+            elif self.state.motion_kind == "pivot" and self.state.pivot:
+                direction, wheel_speed = self.state.pivot
+                self.write_frame(pivot_frame(
+                    self.sequence, direction, wheel_speed))
             else:
                 self.write_frame(velocity_frame(
                     self.sequence, self.state.linear_mm_s,

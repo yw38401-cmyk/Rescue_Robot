@@ -26,6 +26,13 @@ class ServoCalibrationConsoleTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     parse_console_command(command)
 
+    def test_empty_line_is_ignored(self):
+        self.assertEqual(parse_console_command("   "), ("empty", ()))
+
+    def test_rejects_interleaved_or_concatenated_text(self):
+        with self.assertRaises(ValueError):
+            parse_console_command("box 140 2STM32 state=5")
+
 
 if __name__ == "__main__":
     unittest.main()

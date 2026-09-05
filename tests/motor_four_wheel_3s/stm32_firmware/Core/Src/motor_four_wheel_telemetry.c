@@ -1,6 +1,7 @@
 #include "motor_four_wheel_telemetry.h"
 
 #include "motor_four_wheel_test.h"
+#include "pivot_min_speed_test.h"
 #include "usart.h"
 
 #include <stdbool.h>
@@ -55,6 +56,7 @@ static size_t I32(size_t p, int32_t value)
   return U32(p, magnitude);
 }
 
+#ifndef PIVOT_MIN_SPEED_SWEEP
 static const char *StateName(MotorFourState state)
 {
   switch (state)
@@ -71,11 +73,30 @@ static const char *StateName(MotorFourState state)
     default: return "UNKNOWN";
   }
 }
+#endif
 
 static uint16_t Build(uint32_t now)
 {
   size_t p = 0U;
   unsigned int index;
+#ifdef PIVOT_MIN_SPEED_SWEEP
+  p = Text(p, "PIVOT,tick="); p = U32(p, now);
+  p = Text(p, ",state="); p = U32(p, (uint32_t)g_pivot_sweep_state);
+  p = Text(p, ",stage="); p = U32(p, g_pivot_sweep_stage);
+  p = Text(p, ",target="); p = U32(p, g_pivot_sweep_target_counts);
+  p = Text(p, ",minpass="); p = U32(p, g_pivot_sweep_minimum_pass_counts);
+  p = Text(p, ",braw="); p = U32(p, g_pivot_sweep_battery_raw);
+  for (index = 0U; index < 4U; ++index)
+  {
+    p = Text(p, ",s"); p = U32(p, index + 1U); p = Text(p, "=");
+    p = I32(p, g_pivot_sweep_speed_x100[index]);
+    p = Text(p, ",p"); p = U32(p, index + 1U); p = Text(p, "=");
+    p = U32(p, g_pivot_sweep_pwm[index]);
+    p = Text(p, ",e"); p = U32(p, index + 1U); p = Text(p, "=");
+    p = I32(p, g_pivot_sweep_encoder[index]);
+  }
+  p = Text(p, "\r\n");
+#else
   uint32_t pwm = g_motor_four_state == MOTOR_FOUR_RUNNING ? MOTOR_FOUR_PWM_COUNTS : 0U;
 
   p = Text(p, "FOUR,tick="); p = U32(p, now);
@@ -92,6 +113,7 @@ static uint16_t Build(uint32_t now)
   p = Text(p, ",inv1="); p = U32(p, g_motor_four_invalid_m1);
   p = Text(p, ",inv3="); p = U32(p, g_motor_four_invalid_m3);
   p = Text(p, "\r\n");
+#endif
   return (uint16_t)p;
 }
 

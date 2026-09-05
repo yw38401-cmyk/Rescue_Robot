@@ -66,6 +66,15 @@ class GatewayClient:
             "maximum_speed_mm_s": maximum_speed_mm_s,
         })
 
+    def send_pivot(self, direction: int, wheel_speed_mm_s: int,
+                   deadman: bool) -> None:
+        self._send({
+            "type": "pivot", "seq": self.next_sequence(),
+            "direction": direction,
+            "wheel_speed_mm_s": wheel_speed_mm_s,
+            "deadman": deadman,
+        })
+
     def send_actuator(self, actuator_id: int, control_mode: int,
                       target_ddeg: int, maximum_rate_ddeg_s: int) -> None:
         self._send({

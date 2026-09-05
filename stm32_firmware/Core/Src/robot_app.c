@@ -26,6 +26,8 @@
 #include "rdk_v1_link.h"
 #include "servo_controller.h"
 
+#include <stddef.h>
+
 #define ROBOT_APP_ODOMETRY_SAMPLE_MS 50U
 
 /** 单个低有效按钮的非阻塞消抖状态。 */
@@ -101,6 +103,8 @@ static void PublishOdometry(const ChassisStatus *chassis_status)
   RdkV1Odometry odometry;
   int32_t left_speed_x100;
   int32_t right_speed_x100;
+  int8_t left_motion_direction;
+  int8_t right_motion_direction;
   uint32_t now = HAL_GetTick();
 
   if (chassis_status == NULL) { return; }
@@ -136,10 +140,21 @@ static void PublishOdometry(const ChassisStatus *chassis_status)
     }
   }
 
+  left_motion_direction = chassis_status->motion_direction;
+  right_motion_direction = chassis_status->motion_direction;
+  if (chassis_status->mode == CHASSIS_MODE_PIVOT)
+  {
+    /*
+     * 原地差速没有统一的整车前进方向。左转时左侧倒车、右侧前进；
+     * 右转完全镜像。不得继续把motion_direction=STOP换算成零轮速。
+     */
+    left_motion_direction = (chassis_status->pivot_direction > 0) ? -1 : 1;
+    right_motion_direction = -left_motion_direction;
+  }
   odometry.left_speed_mm_s = SpeedX100ToMmPerSecond(
-      left_speed_x100, chassis_status->motion_direction);
+      left_speed_x100, left_motion_direction);
   odometry.right_speed_mm_s = SpeedX100ToMmPerSecond(
-      right_speed_x100, chassis_status->motion_direction);
+      right_speed_x100, right_motion_direction);
   /*
    * ODOMETRY的车体角速度必须在停车时也持续反映当前板载IMU。
    * chassis_status中的中环滤波量只在底盘RUNNING时更新，动作结束后会冻结；
@@ -511,6 +526,12 @@ void RobotApp_Task(void)
       (void)ChassisController_StartDistance((int32_t)command.distance_mm,
                                              command.maximum_speed_mm_s,
                                              90000U);
+    }
+    else if (command.kind == RDK_V1_MOTION_PIVOT)
+    {
+      (void)ChassisController_SetPivotCommand(
+          command.pivot_direction,
+          command.pivot_wheel_speed_mm_s);
     }
   }
   ChassisController_Task();

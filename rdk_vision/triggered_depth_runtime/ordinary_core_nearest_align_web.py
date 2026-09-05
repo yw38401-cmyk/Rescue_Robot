@@ -37,6 +37,18 @@ from continuous_target_selector import select_nearest_valid_targets
 from search_nv12 import prepare_search_frame
 
 
+def filter_targets_by_name_prefix(targets, prefix):
+    """Keep only explicitly requested material names; empty means no filter."""
+    normalized_prefix = str(prefix or "").strip()
+    if not normalized_prefix:
+        return list(targets)
+    return [
+        target
+        for target in targets
+        if str(target.get("name", "")).startswith(normalized_prefix)
+    ]
+
+
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     """Allow the supervisor to rebind the same port after a phase switch."""
 
@@ -287,7 +299,7 @@ def load_expected_target(path, max_age, now=None):
 
 
 def select_locked_depth_target(stereo_targets, expected_target):
-    """Accept exactly one DEPTH result whose identity matches SEARCH."""
+    """Bind DEPTH to the SEARCH identity and calibrated vehicle corridor."""
     if expected_target is None:
         return None, 0
     matching = [
@@ -296,9 +308,28 @@ def select_locked_depth_target(stereo_targets, expected_target):
         if target.get("model_name", target.get("name"))
         == expected_target["name"]
     ]
-    if len(matching) != 1:
+    if len(matching) == 1:
+        return matching[0], 1
+    if not matching:
+        return None, 0
+
+    # SEARCH already placed its chosen target on the vehicle axis. If DEPTH
+    # sees several objects of the same class, use that calibrated geometry as
+    # the instance key instead of rejecting the whole burst or choosing by
+    # class alone. A candidate outside the corridor can never win.
+    centered = [
+        target for target in matching
+        if target.get("center_inside_corridor") is True
+    ]
+    if not centered:
         return None, len(matching)
-    return matching[0], 1
+    centered.sort(
+        key=lambda target: (
+            float(target.get("axis_error_px", float("inf"))),
+            float(target.get("range", float("inf"))),
+        )
+    )
+    return centered[0], len(matching)
 
 
 # Class order and anchors from
@@ -368,6 +399,9 @@ ORANGE_MIN_RATIO = 0.18
 COLOR_DOMINANCE_RATIO = 1.35
 COLOR_ROI_MARGIN_RATIO = 0.12
 COLOR_MIN_ROI_SIDE = 8
+# 132GS现场绿色块受自动白平衡影响会有一部分像素跨入浅蓝Hue区。
+# 仅当YOLO本身也判断为普通绿块时，允许绿色比例在浅蓝的90%以上解开近邻平票。
+ORDINARY_GREEN_NEAR_TIE_RATIO = 0.90
 
 
 def get_hw(properties):
@@ -435,7 +469,35 @@ def letterbox(image, new_shape, color=(114, 114, 114)):
     return np.ascontiguousarray(padded), ratio, (left, top)
 
 
-def classify_box_color(frame, x1, y1, x2, y2):
+def choose_validated_color(ratios, model_name=""):
+    """Fuse HSV evidence with a narrow model-assisted green tie-break."""
+    if (
+        ratios["lightblue"] >= LIGHTBLUE_MIN_RATIO
+        and ratios["lightblue"]
+        >= ratios["green"] * COLOR_DOMINANCE_RATIO
+    ):
+        return "lightblue"
+    if (
+        ratios["green"] >= GREEN_MIN_RATIO
+        and ratios["green"]
+        >= ratios["lightblue"] * COLOR_DOMINANCE_RATIO
+    ):
+        return "green"
+    if (
+        model_name == "ordinary_green_cube"
+        and ratios["green"] >= GREEN_MIN_RATIO
+        and ratios["green"]
+        >= ratios["lightblue"] * ORDINARY_GREEN_NEAR_TIE_RATIO
+    ):
+        return "green"
+    if ratios["orange"] >= ORANGE_MIN_RATIO:
+        return "orange"
+    if ratios["black"] >= BLACK_MIN_RATIO:
+        return "black"
+    return "unknown"
+
+
+def classify_box_color(frame, x1, y1, x2, y2, model_name=""):
     """Classify the inner part of a YOLO box as green, light-blue or black."""
     box_width = x2 - x1
     box_height = y2 - y1
@@ -477,23 +539,7 @@ def classify_box_color(frame, x1, y1, x2, y2):
         for name, mask in masks.items()
     }
 
-    if (
-        ratios["lightblue"] >= LIGHTBLUE_MIN_RATIO
-        and ratios["lightblue"]
-        >= ratios["green"] * COLOR_DOMINANCE_RATIO
-    ):
-        return "lightblue", ratios
-    if (
-        ratios["green"] >= GREEN_MIN_RATIO
-        and ratios["green"]
-        >= ratios["lightblue"] * COLOR_DOMINANCE_RATIO
-    ):
-        return "green", ratios
-    if ratios["orange"] >= ORANGE_MIN_RATIO:
-        return "orange", ratios
-    if ratios["black"] >= BLACK_MIN_RATIO:
-        return "black", ratios
-    return "unknown", ratios
+    return choose_validated_color(ratios, model_name), ratios
 
 
 def sigmoid(values):
@@ -805,6 +851,9 @@ class Yolov5CameraNode(Node):
         self.search_lock_id = 0
         self.search_lock_name = ""
         self.search_lock_color = (0, 255, 255)
+        self.search_lock_model_name = ""
+        self.search_lock_detected_color = ""
+        self.search_lock_color_ratios = {}
         self.search_lock_misses = 0
         self.search_color_overlays = []
         self.search_alignment_latch_until = 0.0
@@ -1370,6 +1419,9 @@ class Yolov5CameraNode(Node):
                     "box": candidate["box"],
                     "name": self.search_lock_name,
                     "display_color": self.search_lock_color,
+                    "model_name": self.search_lock_model_name,
+                    "detected_color": self.search_lock_detected_color,
+                    "color_ratios": dict(self.search_lock_color_ratios),
                     "lock_id": self.search_lock_id,
                     "score": candidate["score"],
                     "z": None,
@@ -1384,6 +1436,9 @@ class Yolov5CameraNode(Node):
             )
             self.search_lock_box = None
             self.search_lock_name = ""
+            self.search_lock_model_name = ""
+            self.search_lock_detected_color = ""
+            self.search_lock_color_ratios = {}
             self.search_lock_misses = 0
             self.search_alignment_latch_until = 0.0
             return None
@@ -1397,9 +1452,15 @@ class Yolov5CameraNode(Node):
             if candidate["class_id"] == 3:
                 continue
             x1, y1, x2, y2 = candidate["box"]
-            detected_color, _ratios = classify_box_color(
-                frame, x1, y1, x2, y2
+            candidate["model_name"] = CLASS_NAMES[candidate["class_id"]]
+            detected_color, color_ratios = classify_box_color(
+                frame, x1, y1, x2, y2, candidate["model_name"]
             )
+            candidate["detected_color"] = detected_color
+            candidate["color_ratios"] = {
+                name: float(ratio)
+                for name, ratio in color_ratios.items()
+            }
             material_id = COLOR_TO_MATERIAL_ID.get(detected_color)
             if material_id is None:
                 continue
@@ -1432,6 +1493,9 @@ class Yolov5CameraNode(Node):
             self.search_lock_box = candidate["box"]
             self.search_lock_name = candidate["name"]
             self.search_lock_color = candidate["display_color"]
+            self.search_lock_model_name = candidate["model_name"]
+            self.search_lock_detected_color = candidate["detected_color"]
+            self.search_lock_color_ratios = dict(candidate["color_ratios"])
             self.search_lock_misses = 0
             self.search_alignment_latch_until = 0.0
             self.get_logger().info(
@@ -1442,6 +1506,9 @@ class Yolov5CameraNode(Node):
                 "box": candidate["box"],
                 "name": candidate["name"],
                 "display_color": candidate["display_color"],
+                "model_name": candidate["model_name"],
+                "detected_color": candidate["detected_color"],
+                "color_ratios": dict(candidate["color_ratios"]),
                 "lock_id": self.search_lock_id,
                 "score": candidate["score"],
                 "z": None,
@@ -1676,6 +1743,9 @@ class Yolov5CameraNode(Node):
             ),
             "operation_mode": self.args.operation_mode,
             "name": nearest["name"],
+            "model_name": nearest.get("model_name", ""),
+            "detected_color": nearest.get("detected_color", ""),
+            "color_ratios": dict(nearest.get("color_ratios", {})),
             "range": float(target_range) if target_range is not None else None,
             "z": float(target_z) if target_z is not None else None,
             "depth_samples": int(nearest.get("samples", 0)),
@@ -2074,6 +2144,7 @@ class Yolov5CameraNode(Node):
                     y1,
                     x2,
                     y2,
+                    class_name,
                 )
 
                 material_id = COLOR_TO_MATERIAL_ID.get(detected_color)
@@ -2162,6 +2233,10 @@ class Yolov5CameraNode(Node):
             if self.args.operation_mode == "search":
                 # Without depth, the largest eligible box is the most useful
                 # nearest-target proxy. The depth phase will verify real range.
+                search_targets = filter_targets_by_name_prefix(
+                    search_targets,
+                    self.args.target_name_prefix,
+                )
                 search_targets.sort(key=lambda item: item["size_px"], reverse=True)
                 nearest_targets = search_targets[:1]
             elif self.args.operation_mode == "continuous":
@@ -2185,6 +2260,19 @@ class Yolov5CameraNode(Node):
                     # DEPTH re-detects only to obtain the rectified ROI and must
                     # return the same material identity. Multiple same-name
                     # candidates are ambiguous and therefore fail closed.
+                    for target in stereo_targets:
+                        target["center_inside_corridor"] = (
+                            self.box_center_inside_corridor(
+                                target["box"],
+                                original_width,
+                                original_height,
+                            )
+                        )
+                        target["axis_error_px"] = self.axis_error_for_box(
+                            target["box"],
+                            original_width,
+                            original_height,
+                        )
                     locked_target, target_lock_match_count = (
                         select_locked_depth_target(
                             stereo_targets,
@@ -2245,6 +2333,18 @@ class Yolov5CameraNode(Node):
                         "detected_model_names": detected_model_names,
                         "depth_candidate_model_names": [
                             target.get("model_name")
+                            for target in stereo_targets
+                        ],
+                        "depth_candidates": [
+                            {
+                                "model_name": target.get("model_name"),
+                                "box": list(target.get("box", ())),
+                                "range": target.get("range"),
+                                "axis_error_px": target.get("axis_error_px"),
+                                "center_inside_corridor": target.get(
+                                    "center_inside_corridor"
+                                ),
+                            }
                             for target in stereo_targets
                         ],
                     }
@@ -2519,6 +2619,14 @@ def parse_args():
     )
     parser.add_argument("--qos", choices=("reliable", "sensor"), default="reliable")
     parser.add_argument("--score", type=float, default=0.25)
+    parser.add_argument(
+        "--target-name-prefix",
+        default=os.environ.get("RESCUE_TARGET_NAME_PREFIX", ""),
+        help=(
+            "optional material-name prefix allowed into SEARCH selection; "
+            "empty keeps the competition-wide default"
+        ),
+    )
     parser.add_argument(
         "--search-acquire-score",
         type=float,

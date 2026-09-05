@@ -11,6 +11,7 @@ MESSAGE_START_ACK = 0x03
 MESSAGE_VELOCITY = 0x10
 MESSAGE_ACTUATOR = 0x11
 MESSAGE_DISTANCE_MOVE = 0x13
+MESSAGE_PIVOT = 0x14
 MESSAGE_ESTOP = 0x1F
 MESSAGE_STATUS = 0x81
 MESSAGE_TEAM_SELECTED = 0x82
@@ -73,6 +74,14 @@ def distance_frame(sequence: int, motion_id: int, distance_mm: int,
         sequence, MESSAGE_DISTANCE_MOVE,
         struct.pack("<HHHBB", motion_id, distance_mm,
                     maximum_speed_mm_s, 0, 0))
+
+
+def pivot_frame(sequence: int, direction: int,
+                wheel_speed_mm_s: int) -> bytes:
+    """原地差速：direction=+1左转，-1右转；速度是单侧轮缘mm/s。"""
+    return build_frame(
+        sequence, MESSAGE_PIVOT,
+        struct.pack("<bBHBBBB", direction, 0, wheel_speed_mm_s, 0, 0, 0, 0))
 
 
 def estop_frame(sequence: int, reason: int = 1, detail: int = 0) -> bytes:

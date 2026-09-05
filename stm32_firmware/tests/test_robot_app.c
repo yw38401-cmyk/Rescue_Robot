@@ -55,6 +55,8 @@ static int16_t last_servo_target_ddeg;
 static uint16_t last_servo_rate_ddeg_s;
 static RdkV1Odometry last_odometry;
 static unsigned int odometry_publish_count;
+static bool mock_motion_command_pending;
+static RdkV1MotionCommand mock_motion_command;
 
 HAL_StatusTypeDef BatteryMonitor_Init(void) { return HAL_OK; }
 void BatteryMonitor_Task(void) {}
@@ -95,8 +97,13 @@ bool RdkV1Link_IsStartAcknowledged(RobotAlliance alliance, uint8_t epoch)
 }
 bool RdkV1Link_GetMotionCommand(RdkV1MotionCommand *command)
 {
-  (void)command;
-  return false;
+  if (!mock_motion_command_pending)
+  {
+    return false;
+  }
+  *command = mock_motion_command;
+  mock_motion_command_pending = false;
+  return true;
 }
 RdkV1Fault RdkV1Link_GetFault(void) { return RDK_V1_FAULT_NONE; }
 uint16_t RdkV1Link_GetRdkBootId(void) { return 1U; }
@@ -267,6 +274,27 @@ int main(void)
   assert(last_odometry.left_speed_mm_s == 0);
   assert(last_odometry.right_speed_mm_s == 0);
   assert(last_odometry.yaw_rate_ddeg_s == 12);
+
+  /*
+   * 右转差速时整车motion_direction为STOP，但右侧实际倒转轮速必须带负号
+   * 发布，不能像旧实现一样把差速运行误报为左右轮速都为0。
+   */
+  mock_motion_command.kind = RDK_V1_MOTION_PIVOT;
+  mock_motion_command.pivot_direction = -1;
+  mock_motion_command.pivot_wheel_speed_mm_s = 800U;
+  mock_motion_command_pending = true;
+  AdvanceAndTask(1U);
+  htim8.counter = 65516U;
+  htim1.counter = 65516U;
+  AdvanceAndTask(50U);
+  assert(last_odometry.left_speed_mm_s == 0);
+  assert(last_odometry.right_speed_mm_s < 0);
+
+  mock_motion_command.kind = RDK_V1_MOTION_VELOCITY;
+  mock_motion_command.linear_mm_s = 0;
+  mock_motion_command.angular_ddeg_s = 0;
+  mock_motion_command_pending = true;
+  AdvanceAndTask(1U);
 
   /* remote/gamepad停车时，三个实体按钮只控制PC0方框舵机。 */
   PressAndDebounce(&start_state);

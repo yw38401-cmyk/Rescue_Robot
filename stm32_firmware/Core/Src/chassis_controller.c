@@ -12,6 +12,8 @@
 #include "yaw_angle_controller.h"
 #include "yaw_rate_controller.h"
 
+#include <stddef.h>
+
 /*
  * 本模块是底盘的实时执行层，数据流如下：
  *
@@ -41,6 +43,9 @@
 #define CHASSIS_MAX_TIMED_MS               10000U
 #define CHASSIS_MAX_TURN_TIMEOUT_MS         90000U
 #define CHASSIS_MAX_ARC_ANGLE_MDEG          180000L
+#define CHASSIS_PIVOT_MIN_WHEEL_MM_S            800U
+#define CHASSIS_PIVOT_MAX_WHEEL_MM_S            900U
+#define CHASSIS_PIVOT_RAMP_MS                    500U
 
 static PidController speed_pid[CHASSIS_WHEEL_COUNT];
 static HybridSpeedEstimator speed_estimator[CHASSIS_WHEEL_COUNT];
@@ -91,6 +96,9 @@ static int32_t velocity_requested_yaw_rate_mdps;
 static bool velocity_stop_requested;
 static MotorFeedforwardDirection motion_direction;
 static uint16_t current_pwm_limit;
+static int8_t pivot_direction;
+static float pivot_target_count;
+static uint32_t pivot_settle_until_ms;
 static int32_t distance_start[CHASSIS_WHEEL_COUNT];
 static int32_t distance_target_counts;
 static int32_t distance_progress_counts;
@@ -274,6 +282,50 @@ static void SetReverseDirections(void)
   HAL_GPIO_WritePin(M4_IN2_GPIO_Port, M4_IN2_Pin, GPIO_PIN_RESET);
 }
 
+static void SetPivotDirections(int8_t direction)
+{
+  /* +1左转：左侧倒车、右侧前进；-1右转取完全镜像。 */
+  if (direction > 0)
+  {
+    HAL_GPIO_WritePin(M1_IN1_GPIO_Port, M1_IN1_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(M1_IN2_GPIO_Port, M1_IN2_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(M2_IN1_GPIO_Port, M2_IN1_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(M2_IN2_GPIO_Port, M2_IN2_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(M3_IN1_GPIO_Port, M3_IN1_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(M3_IN2_GPIO_Port, M3_IN2_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(M4_IN1_GPIO_Port, M4_IN1_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(M4_IN2_GPIO_Port, M4_IN2_Pin, GPIO_PIN_SET);
+  }
+  else
+  {
+    HAL_GPIO_WritePin(M1_IN1_GPIO_Port, M1_IN1_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(M1_IN2_GPIO_Port, M1_IN2_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(M2_IN1_GPIO_Port, M2_IN1_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(M2_IN2_GPIO_Port, M2_IN2_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(M3_IN1_GPIO_Port, M3_IN1_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(M3_IN2_GPIO_Port, M3_IN2_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(M4_IN1_GPIO_Port, M4_IN1_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(M4_IN2_GPIO_Port, M4_IN2_Pin, GPIO_PIN_RESET);
+  }
+}
+
+static MotorFeedforwardDirection WheelMotionDirection(unsigned int index)
+{
+  bool left_wheel;
+  if (chassis_mode != CHASSIS_MODE_PIVOT)
+  {
+    return motion_direction;
+  }
+  left_wheel = (index == 0U) || (index == 2U);
+  if (pivot_direction > 0)
+  {
+    return left_wheel ? MOTOR_FEEDFORWARD_REVERSE :
+        MOTOR_FEEDFORWARD_FORWARD;
+  }
+  return left_wheel ? MOTOR_FEEDFORWARD_FORWARD :
+      MOTOR_FEEDFORWARD_REVERSE;
+}
+
 static void SetLeftRightTargets(float left, float right)
 {
   /* 同侧前后轮使用相同目标；逐轮误差仍由各自的速度PI分别修正。 */
@@ -336,6 +388,7 @@ static bool SnapshotFreshImu(uint32_t now,
 
 static void Finish(ChassisState state)
 {
+  ChassisMode finished_mode = chassis_mode;
   /* 所有正常完成与故障退出都汇合到这里，保证最终动作一定是停车。 */
   if (motion_direction != MOTOR_FEEDFORWARD_STOP)
   {
@@ -349,6 +402,47 @@ static void Finish(ChassisState state)
   motion_direction = MOTOR_FEEDFORWARD_STOP;
   target_yaw_rate_mdps = 0L;
   SetLeftRightTargets(0.0f, 0.0f);
+  if (finished_mode == CHASSIS_MODE_PIVOT)
+  {
+    pivot_settle_until_ms = HAL_GetTick() + CHASSIS65_DIRECTION_SETTLE_MS;
+  }
+}
+
+static void PreparePivotRun(uint32_t now)
+{
+  unsigned int index;
+  int32_t encoder_snapshot[CHASSIS_WHEEL_COUNT];
+
+  StopOutputs();
+  SetPivotDirections(pivot_direction);
+  __HAL_TIM_SET_COUNTER(&htim8, 0U);
+  __HAL_TIM_SET_COUNTER(&htim1, 0U);
+  m2_counter = 0U;
+  m4_counter = 0U;
+  encoder_count[1] = 0L;
+  encoder_count[3] = 0L;
+  SnapshotEncoderCounts(encoder_snapshot);
+  yaw_started_mdeg = control_yaw_mdeg;
+  relative_yaw_mdeg = 0L;
+  run_started_ms = now;
+  last_control_ms = now;
+  stall_window_started_ms = now;
+  for (index = 0U; index < CHASSIS_WHEEL_COUNT; ++index)
+  {
+    PidController_Init(&speed_pid[index],
+                       CHASSIS_SPEED_KP, CHASSIS_SPEED_KI,
+                       CHASSIS_SPEED_KD,
+                       -CHASSIS_SPEED_INTEGRAL_LIMIT,
+                       CHASSIS_SPEED_INTEGRAL_LIMIT,
+                       -CHASSIS65_TURN_CORRECTION_LIMIT,
+                       CHASSIS65_TURN_CORRECTION_LIMIT);
+    previous_count[index] = encoder_snapshot[index];
+    forward_progress[index] = 0L;
+    speed_x100[index] = 0L;
+    HybridSpeedEstimator_Init(&speed_estimator[index],
+                              &speed_estimator_config);
+  }
+  chassis_state = CHASSIS_STATE_RUNNING;
 }
 
 static void PrepareRun(uint32_t now)
@@ -793,6 +887,14 @@ bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
     return true;
   }
 
+  if ((chassis_state == CHASSIS_STATE_RUNNING) &&
+      (chassis_mode == CHASSIS_MODE_PIVOT))
+  {
+    /* 左右反转组合切回同向运动前，先统一零PWM并完成换向静置。 */
+    Finish(CHASSIS_STATE_COMPLETE);
+    return false;
+  }
+
   requested_direction = (linear_mm_s < 0) ?
       MOTOR_FEEDFORWARD_REVERSE : MOTOR_FEEDFORWARD_FORWARD;
   requested_speed_mm_s = (uint16_t)((linear_mm_s < 0) ?
@@ -826,6 +928,7 @@ bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
     return true;
   }
   if (!CommandMayStart()) { return false; }
+  if ((int32_t)(now - pivot_settle_until_ms) < 0) { return false; }
   if ((last_nonzero_direction != MOTOR_FEEDFORWARD_STOP) &&
       (requested_direction != last_nonzero_direction) &&
       ((uint32_t)(now - last_direction_stop_ms) <
@@ -856,6 +959,55 @@ bool ChassisController_SetVelocityCommand(int16_t linear_mm_s,
   return true;
 }
 
+bool ChassisController_SetPivotCommand(int8_t direction,
+                                       uint16_t wheel_speed_mm_s)
+{
+  uint32_t now = HAL_GetTick();
+  float requested_target;
+
+  if (((direction != -1) && (direction != 1)) ||
+      (wheel_speed_mm_s < CHASSIS_PIVOT_MIN_WHEEL_MM_S) ||
+      (wheel_speed_mm_s > CHASSIS_PIVOT_MAX_WHEEL_MM_S))
+  {
+    return false;
+  }
+  requested_target = (float)wheel_speed_mm_s *
+      CHASSIS65_COUNTS_PER_MM * ((float)CHASSIS_SAMPLE_MS / 1000.0f);
+
+  if ((chassis_state == CHASSIS_STATE_RUNNING) &&
+      (chassis_mode == CHASSIS_MODE_PIVOT))
+  {
+    if (pivot_direction != direction)
+    {
+      Finish(CHASSIS_STATE_COMPLETE);
+      return false;
+    }
+    pivot_target_count = requested_target;
+    return true;
+  }
+  if (chassis_state == CHASSIS_STATE_RUNNING)
+  {
+    /* 直行结束后左/右一侧需要反向，绝不带PWM直接切方向脚。 */
+    Finish(CHASSIS_STATE_COMPLETE);
+    pivot_settle_until_ms = now + CHASSIS65_DIRECTION_SETTLE_MS;
+    return false;
+  }
+  if (!CommandMayStart()) { return false; }
+  if ((int32_t)(now - pivot_settle_until_ms) < 0) { return false; }
+
+  chassis_mode = CHASSIS_MODE_PIVOT;
+  motion_direction = MOTOR_FEEDFORWARD_STOP;
+  pivot_direction = direction;
+  pivot_target_count = requested_target;
+  current_pwm_limit = CHASSIS65_TURN_PWM_LIMIT;
+  run_limit_ms = 0xFFFFFFFFU;
+  target_yaw_mdeg = 0L;
+  target_yaw_rate_mdps = 0L;
+  SetLeftRightTargets(0.0f, 0.0f);
+  PreparePivotRun(now);
+  return true;
+}
+
 static bool UpdateTargets(uint32_t dt_ms)
 {
   int32_t requested_rate_mdps;
@@ -863,6 +1015,19 @@ static bool UpdateTargets(uint32_t dt_ms)
   float difference;
   float maximum_difference;
   bool measured_rolling_turn;
+
+  if (chassis_mode == CHASSIS_MODE_PIVOT)
+  {
+    uint32_t elapsed_ms = (uint32_t)(HAL_GetTick() - run_started_ms);
+    float ramped_target = pivot_target_count;
+    if (elapsed_ms < CHASSIS_PIVOT_RAMP_MS)
+    {
+      ramped_target = pivot_target_count *
+          (float)elapsed_ms / (float)CHASSIS_PIVOT_RAMP_MS;
+    }
+    SetLeftRightTargets(ramped_target, ramped_target);
+    return true;
+  }
 
   /* 所有动作只使用相对航向，机器人上电时不要求知道绝对朝向。 */
   relative_yaw_mdeg = control_yaw_mdeg - yaw_started_mdeg;
@@ -1064,10 +1229,12 @@ static void UpdateControl(uint32_t now)
   {
     int32_t raw_delta = encoder_snapshot[index] - previous_count[index];
     int32_t forward_delta = raw_delta * forward_sign[index];
+    MotorFeedforwardDirection wheel_direction =
+        WheelMotionDirection(index);
     float speed;
     float correction;
 
-    if (motion_direction == MOTOR_FEEDFORWARD_REVERSE)
+    if (wheel_direction == MOTOR_FEEDFORWARD_REVERSE)
     {
       forward_delta = -forward_delta;
     }
@@ -1093,7 +1260,7 @@ static void UpdateControl(uint32_t now)
     WritePwm(index, LimitPwm(
         (float)MotorFeedforward_Calculate(
             (uint8_t)index,
-            motion_direction,
+            wheel_direction,
             target_count[index],
             current_pwm_limit) + correction));
   }
@@ -1168,6 +1335,9 @@ HAL_StatusTypeDef ChassisController_Init(void)
   last_nonzero_direction = MOTOR_FEEDFORWARD_STOP;
   velocity_requested_target = 0.0f;
   velocity_requested_yaw_rate_mdps = 0L;
+  pivot_direction = 0;
+  pivot_target_count = 0.0f;
+  pivot_settle_until_ms = 0U;
   velocity_stop_requested = false;
   distance_target_counts = 0L;
   distance_progress_counts = 0L;
@@ -1351,6 +1521,7 @@ void ChassisController_GetStatus(ChassisStatus *status)
   status->distance_progress_counts = distance_progress_counts;
   status->distance_remaining_counts = distance_remaining_counts;
   status->motion_direction = (int8_t)motion_direction;
+  status->pivot_direction = pivot_direction;
   status->invalid_m1 = invalid_m1;
   status->invalid_m3 = invalid_m3;
 }

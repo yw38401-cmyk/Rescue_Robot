@@ -30,6 +30,7 @@
 #define MSG_VELOCITY               0x10U
 #define MSG_ACTUATOR               0x11U
 #define MSG_DISTANCE               0x13U
+#define MSG_PIVOT                  0x14U
 #define MSG_ESTOP                  0x1FU
 #define MSG_STATUS                 0x81U
 #define MSG_TEAM_SELECTED          0x82U
@@ -342,6 +343,34 @@ static void HandleDistance(const uint8_t *payload, uint32_t now)
   AcceptMotion(&command, now);
 }
 
+static void HandlePivot(const uint8_t *payload, uint32_t now)
+{
+  RdkV1MotionCommand command;
+  int8_t direction = (int8_t)payload[0];
+  uint16_t wheel_speed_mm_s = ReadU16(&payload[2]);
+  bool valid = motion_armed &&
+      ((direction == -1) || (direction == 1)) &&
+      (payload[1] == 0U) &&
+      (wheel_speed_mm_s >= 800U) && (wheel_speed_mm_s <= 900U) &&
+      ReservedIsZero(payload, 4U, 7U);
+  if (!valid)
+  {
+    ++g_rdk_v1_invalid_frame_count;
+    if (motion_armed) { LatchFault(RDK_V1_FAULT_ILLEGAL_MOTION); }
+    return;
+  }
+  if (active_distance_motion_id != 0U)
+  {
+    LatchFault(RDK_V1_FAULT_ILLEGAL_MOTION);
+    return;
+  }
+  memset(&command, 0, sizeof(command));
+  command.kind = RDK_V1_MOTION_PIVOT;
+  command.pivot_direction = direction;
+  command.pivot_wheel_speed_mm_s = wheel_speed_mm_s;
+  AcceptMotion(&command, now);
+}
+
 static void HandleActuator(const uint8_t *payload)
 {
   RdkV1ActuatorCommand command;
@@ -394,6 +423,7 @@ static void HandleFrame(const uint8_t *frame)
     case MSG_VELOCITY: HandleVelocity(payload, now); break;
     case MSG_ACTUATOR: HandleActuator(payload); break;
     case MSG_DISTANCE: HandleDistance(payload, now); break;
+    case MSG_PIVOT: HandlePivot(payload, now); break;
     case MSG_ESTOP:
       if (ReservedIsZero(payload, 4U, 7U))
       {

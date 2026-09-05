@@ -17,6 +17,11 @@ DEPTH_INTERNAL_PORT="${DEPTH_INTERNAL_PORT:-8087}"
 RDK_IP="${RDK_IP:-172.20.10.6}"
 SCORE="${SCORE:-0.25}"
 NMS="${NMS:-0.45}"
+# SEARCH publishes this value as the controller's final target distance.
+# Keep it explicit so field capture geometry can be tuned without changing
+# Python control code.  The 100 mm default is the user's field-selected
+# capture geometry; it still remains overrideable for later calibration.
+MATERIAL_STANDOFF_CM="${MATERIAL_STANDOFF_CM:-10.0}"
 SAFE_ZONE_MATERIAL_SIDE="${SAFE_ZONE_MATERIAL_SIDE:-left}"
 SAFE_ZONE_DIVIDER_X_RATIO="${SAFE_ZONE_DIVIDER_X_RATIO:-0.50}"
 SAFE_ZONE_SCORE="${SAFE_ZONE_SCORE:-0.25}"
@@ -256,6 +261,7 @@ start_search_app() {
     --operation-mode search --topic /image_combine_raw \
     --combined --no-rotate-180 --eye left \
     --model "$MODEL" --score "$SCORE" --nms "$NMS" \
+    --near-cm "$MATERIAL_STANDOFF_CM" \
     --safe-zone-score "$SAFE_ZONE_SCORE" \
     --safe-zone-confirm-frames "$SAFE_ZONE_CONFIRM_FRAMES" \
     --safe-zone-lost-frames "$SAFE_ZONE_LOST_FRAMES" \
@@ -329,6 +335,7 @@ start_depth_app() {
     --expected-target-max-age 10.0 \
     --no-combined --rotate-180 --eye left \
     --model "$MODEL" --score "$SEARCH_ACQUIRE_SCORE" --nms "$NMS" \
+    --near-cm "$MATERIAL_STANDOFF_CM" \
     --safe-zone-score "$SAFE_ZONE_SCORE" \
     --safe-zone-confirm-frames "$SAFE_ZONE_CONFIRM_FRAMES" \
     --safe-zone-lost-frames "$SAFE_ZONE_LOST_FRAMES" \
@@ -462,17 +469,17 @@ while true; do
   # receives no frame until the controller has observed three consecutive
   # zero-speed reports from STM32 and creates VEHICLE_STOP_READY_FILE.
   if ! wait_for_vehicle_stopped; then
-    echo "Depth burst blocked because the chassis stop was not confirmed; keeping SEARCH alive." >&2
+    echo "Depth burst blocked because the chassis stop was not confirmed; keeping SEARCH alive and rearming the stop handshake." >&2
     rm -f "$SEARCH_PAUSE_FILE" "$VEHICLE_STOP_REQUEST_FILE" \
       "$VEHICLE_STOP_READY_FILE" "$TARGET_LOCK_FILE"
-    # A target can already be centered before the motion controller starts.
-    # In that case no process exists to acknowledge zero wheel speed.  Keep
-    # the camera and SEARCH resident, forbid the depth burst, and wait for the
-    # latched target to leave before arming the next alignment edge.
-    if ! wait_for_target_clear; then
-      report_resident_failure
-      exit 1
-    fi
+    # The visual service can see an already-centred target before the motion
+    # controller starts.  The first stop request then times out because no
+    # controller exists to acknowledge it.  Do not require the target to leave
+    # the centre corridor: return to SEARCH and retry the same fail-closed
+    # handshake.  Each retry still requires a fresh target lock and three
+    # consecutive STM32 zero-wheel-speed reports before any depth frame is
+    # released, so this cannot turn a timer into permission to move.
+    sleep "$POLL_SEC"
     continue
   fi
   set_phase "SEARCH_ALIGNED_SETTLING"

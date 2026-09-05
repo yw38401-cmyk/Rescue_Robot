@@ -219,6 +219,17 @@ int main(void)
   assert(command.linear_mm_s == 200);
   assert(command.angular_ddeg_s == 100);
 
+  /* 原地差速使用独立0x14语义；-1右转，800 mm/s对应已测80档。 */
+  memset(payload, 0, 8U);
+  payload[0] = (uint8_t)(int8_t)-1;
+  PutU16(&payload[2], 800U);
+  BuildFrame(frame, 0x14U, payload);
+  Inject(frame);
+  assert(RdkV1Link_GetMotionCommand(&command));
+  assert(command.kind == RDK_V1_MOTION_PIVOT);
+  assert(command.pivot_direction == -1);
+  assert(command.pivot_wheel_speed_mm_s == 800U);
+
   /* 停车且已许可时接收两路保守标定范围内的语义角度命令。 */
   memset(payload, 0, 8U);
   payload[0] = 1U;

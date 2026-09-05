@@ -116,6 +116,42 @@ int main(void)
   assert(!ChassisController_SetVelocityCommand(3001, 0));
   ChassisController_EmergencyStop();
 
+  /* 80档原地左转：左侧倒车、右侧前进，500ms线性升至约79.65 counts。 */
+  ResetController();
+  ChassisController_SetSafetyPermit(true);
+  assert(ChassisController_SetPivotCommand(1, 800U));
+  assert((mock_gpio_a.IDR & M1_IN2_Pin) != 0U);
+  assert((mock_gpio_a.IDR & M2_IN2_Pin) != 0U);
+  mock_tick = 500U;
+  g_onboard_imu_test_sample.sample_tick_ms = mock_tick;
+  ChassisController_Task();
+  status = ReadStatus();
+  assert(status.mode == CHASSIS_MODE_PIVOT);
+  assert(status.motion_direction == 0);
+  assert(status.pivot_direction == 1);
+  assert(status.left_target_x100 >= 7900L && status.left_target_x100 <= 8000L);
+  assert(status.right_target_x100 == status.left_target_x100);
+  assert(status.pwm[0] > 0U && status.pwm[1] > 0U &&
+         status.pwm[2] > 0U && status.pwm[3] > 0U);
+  assert(ChassisController_SetVelocityCommand(0, 0));
+  assert(!ChassisController_SetVelocityCommand(300, 0));
+  mock_tick = 1300U;
+  g_onboard_imu_test_sample.sample_tick_ms = mock_tick;
+  assert(ChassisController_SetVelocityCommand(300, 0));
+  ChassisController_EmergencyStop();
+
+  /* 右转方向完全镜像，越过900 mm/s上限必须拒绝。 */
+  ResetController();
+  ChassisController_SetSafetyPermit(true);
+  assert(ChassisController_SetPivotCommand(-1, 800U));
+  status = ReadStatus();
+  assert(status.motion_direction == 0);
+  assert(status.pivot_direction == -1);
+  assert((mock_gpio_a.IDR & M1_IN1_Pin) != 0U);
+  assert((mock_gpio_a.IDR & M2_IN1_Pin) != 0U);
+  assert(!ChassisController_SetPivotCommand(-1, 901U));
+  ChassisController_EmergencyStop();
+
   /* 倒车独立滑条最高800 mm/s，绝对速度超过300时开放高PWM包络。 */
   ResetController();
   ChassisController_SetSafetyPermit(true);
