@@ -1,8 +1,7 @@
 """Simple competition target rule: first capture green, then green or orange.
 
-The four YOLO class names are fixed by the new model.  This module only decides
-which detection may enter search/alignment/capture.  It does not open the
-gateway and does not generate chassis commands.
+This policy only decides which visual detection is eligible.  It never opens
+the gateway and never emits chassis or actuator commands.
 """
 
 from __future__ import annotations
@@ -61,14 +60,7 @@ class SimpleTargetPolicy:
             self,
             detections: Iterable[dict[str, Any]],
             minimum_score: float = MINIMUM_CONTROL_SCORE) -> TargetDecision:
-        """Choose the closest-to-centre allowed detection.
-
-        The current visual layer uses ``center_inside_corridor`` and
-        ``axis_error``.  The older ``inside_center_corridor`` and ``error_px``
-        spellings remain accepted so this small policy can also consume saved
-        diagnostic samples.  A central light-blue target blocks motion; a side
-        light-blue detection is displayed and ignored.  Black is always ignored.
-        """
+        """Choose the allowed detection closest to the vehicle centre line."""
 
         if not 0.0 <= minimum_score <= 1.0:
             raise ValueError("minimum score must be within 0..1")
@@ -96,9 +88,7 @@ class SimpleTargetPolicy:
                     )
                 continue
 
-            if name == CORE_BLACK:
-                continue
-            if name not in allowed:
+            if name == CORE_BLACK or name not in allowed:
                 continue
 
             axis_error = detection.get("axis_error")

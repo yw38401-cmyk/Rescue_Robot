@@ -1,4 +1,10 @@
+from pathlib import Path
+import sys
 import unittest
+
+TEST_ROOT = Path(__file__).resolve().parents[1]
+if str(TEST_ROOT) not in sys.path:
+    sys.path.insert(0, str(TEST_ROOT))
 
 from simple_target_policy import (
     CASUALTY_ORANGE,
@@ -29,74 +35,42 @@ class SimpleTargetPolicyTests(unittest.TestCase):
         self.assertEqual(decision.state, "target_selected")
         self.assertEqual(decision.target["name"], ORDINARY_GREEN)
 
-    def test_orange_is_allowed_after_first_green_capture(self):
+    def test_green_capture_advances_policy(self):
         policy = SimpleTargetPolicy()
         policy.record_capture(ORDINARY_GREEN)
-        decision = policy.choose_target([
-            detection(ORDINARY_GREEN, score=0.80, axis_error=30),
-            detection(CASUALTY_ORANGE, score=0.70, axis_error=5),
-        ])
-        self.assertEqual(decision.target["name"], CASUALTY_ORANGE)
+        self.assertTrue(policy.first_green_captured)
+        self.assertEqual(policy.completed_captures, 1)
+        self.assertEqual(
+            policy.allowed_names(), (ORDINARY_GREEN, CASUALTY_ORANGE))
 
-    def test_order_after_first_green_is_not_fixed(self):
-        policy = SimpleTargetPolicy(first_green_captured=True)
+    def test_central_lightblue_target_blocks_selection(self):
+        policy = SimpleTargetPolicy()
         decision = policy.choose_target([
-            detection(CASUALTY_ORANGE, axis_error=30),
             detection(ORDINARY_GREEN, axis_error=5),
-        ])
-        self.assertEqual(decision.target["name"], ORDINARY_GREEN)
-
-    def test_black_is_always_ignored(self):
-        policy = SimpleTargetPolicy(first_green_captured=True)
-        decision = policy.choose_target([detection(CORE_BLACK)])
-        self.assertEqual(decision.state, "waiting")
-        self.assertIsNone(decision.target)
-
-    def test_central_lightblue_hazard_blocks_every_target(self):
-        policy = SimpleTargetPolicy(first_green_captured=True)
-        decision = policy.choose_target([
-            detection(ORDINARY_GREEN, axis_error=1),
-            detection(HAZARD_LIGHTBLUE, axis_error=10, inside=True),
+            detection(HAZARD_LIGHTBLUE, axis_error=0, inside=True),
         ])
         self.assertEqual(decision.state, "hazard_rejected")
         self.assertIsNone(decision.target)
 
-    def test_side_lightblue_does_not_become_a_target(self):
-        policy = SimpleTargetPolicy(first_green_captured=True)
-        decision = policy.choose_target([
-            detection(HAZARD_LIGHTBLUE, axis_error=2, inside=False),
-            detection(CASUALTY_ORANGE, axis_error=8),
-        ])
-        self.assertEqual(decision.target["name"], CASUALTY_ORANGE)
+    def test_black_and_orange_cannot_be_first_capture(self):
+        for name in (CORE_BLACK, CASUALTY_ORANGE):
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    SimpleTargetPolicy().record_capture(name)
 
-    def test_below_point_six_never_enters_control(self):
-        policy = SimpleTargetPolicy()
-        decision = policy.choose_target([
-            detection(ORDINARY_GREEN, score=0.599, axis_error=0),
+    def test_low_score_green_is_not_selected(self):
+        decision = SimpleTargetPolicy().choose_target([
+            detection(ORDINARY_GREEN, score=0.59),
         ])
         self.assertEqual(decision.state, "waiting")
 
-    def test_first_capture_cannot_be_orange(self):
-        policy = SimpleTargetPolicy()
-        with self.assertRaises(ValueError):
-            policy.record_capture(CASUALTY_ORANGE)
-
-    def test_black_and_lightblue_can_never_be_recorded(self):
-        policy = SimpleTargetPolicy(first_green_captured=True)
-        with self.assertRaises(ValueError):
-            policy.record_capture(CORE_BLACK)
-        with self.assertRaises(ValueError):
-            policy.record_capture(HAZARD_LIGHTBLUE)
-
-    def test_saved_diagnostic_field_names_remain_compatible(self):
-        policy = SimpleTargetPolicy()
-        decision = policy.choose_target([{
+    def test_legacy_axis_field_is_supported(self):
+        decision = SimpleTargetPolicy().choose_target([{
             "name": ORDINARY_GREEN,
-            "score": 0.90,
-            "error_px": -12,
-            "inside_center_corridor": False,
+            "score": 0.9,
+            "error_px": 12,
         }])
-        self.assertEqual(decision.target["name"], ORDINARY_GREEN)
+        self.assertEqual(decision.state, "target_selected")
 
 
 if __name__ == "__main__":

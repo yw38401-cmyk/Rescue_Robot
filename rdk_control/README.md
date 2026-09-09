@@ -88,8 +88,7 @@ W/S+A/D发送当前可调车体级线速度/角速度，60°/s只是实测上限
 | `xpad-bind` | 为现场2.4 GHz接收器`3537:1098`加载xpad并生成`/dev/input/js*` |
 | `modes/autonomous.py` | 有界自主动作运行器；视觉比赛策略未完成 |
 | `modes/materials_approach.py` | 有人值守的最近物资对准与接近；复用remote运行态，不读取三个实体按钮 |
-| `simple_target_policy.py` | 首件只绿、后续绿或橙，始终排除黑和浅蓝的简化目标规则 |
-| `simple_rescue_flow.py` | 不使用通用状态机的完整顺序任务骨架：出区、套取、回区、160°释放和重复 |
+| `modes/green_capture.py` | 一次性绿色普通物资锁定与套取；固定精确类别、90 mm补偿和160°/135°方框动作 |
 | `modes/imu_bump_test.py` | 有人值守的三个连续减速带IMU前后对照；有界定时前进、停车门控和JSON汇总 |
 | `modes/wheel_encoder_calibration.py` | 65 mm轮逐轮手转10圈计数；只读SPD4且要求四路PWM为0 |
 | `modes/wheel_rolling_calibration.py` | 65 mm轮落地零PWM直线手推距离，采集四轮counts/mm |
@@ -138,6 +137,7 @@ restart gateway
 sudo robot-mode remote
 sudo robot-mode gamepad
 sudo robot-mode materials-approach
+sudo robot-mode green-capture
 sudo robot-mode autonomous
 sudo robot-mode chassis-test
 sudo robot-mode servo-test
@@ -155,6 +155,22 @@ sudo robot-mode status
 - `servo-test`：同一UI只允许舵机命令，任何非零底盘命令都会被拒绝。
 - `materials-approach`：默认采用B方案出安全区：车头先垂直减速带摆放，以800 mm/s原地差速向右转。RDK按50 ms轮速遥测累计左右轮反向行程半差，并在相邻帧之间用最近轮速做最多50 ms的有界插值；估计实时轮程达到65 mm便提前取消，避免只在帧边界判断时整帧跨越。IMU积分达到30°仍无条件取消作为独立安全上限。用户按现场出区几何确认停稳角35～55°均可接受，只有落入该范围才以900 mm/s直出2.8 s。该插值版已在同条件三轮转向单测得到`42.66°/43.40°/49.03°`，完整材料流程另得到`40.79°`，但仍是RDK上层估计，场地、载荷或电池变化后需继续观察。直出阶段持续预读视觉，看到绿色普通物资可直接衔接规划/对准，未看到则衔接原地差速搜索。SEARCH连续收到2个不同序号且新鲜的搜索帧、并确认其中没有`ordinary_`绿色普通物资后，发送正式`PIVOT_CMD`向右原地差速搜索；默认轮缘800 mm/s约等于现场通过的80档，900 mm/s为90档硬上限。看到黑色核心物资或橙色伤员等非普通目标时会继续转动扫过，不会向其接近；控制器只接受`ordinary_`，视觉深度阶段另用相同前缀复核。无目标搜索最长12 s；视觉卡帧/过期、危险状态、网关或STM32异常均立即取消。
 
+- `green-capture`：不执行安全区出区或返回，只完成一件绿色普通物资的SEARCH、对准、停车、双目测深、分段接近和方框套取。启动后先确认连续3帧零轮速并自动把方框置于135°正常位，再开始视觉搜索。该入口把控制目标精确限制为`ordinary_green_cube`，橙色、黑色、浅蓝色及其他`ordinary_`名称都不能进入运动链路。抬升位160°、速率10°/s，第二段机械补偿固定90 mm；底盘定距离上限仍为300 mm/s。运动必须显式设置`RESCUE_GREEN_CAPTURE_ENABLED=true`，结束或异常时均取消底盘并关闭PC0输出。
+
+  停车只读检查：
+
+  ```bash
+  /usr/bin/python3 /home/sunrise/rdk_control/run_mode.py \
+    green-capture --diagnose --diagnose-seconds 10
+  ```
+
+  有人值守单轮运行：
+
+  ```bash
+  sudo env RESCUE_GREEN_CAPTURE_ENABLED=true \
+    /usr/bin/python3 /home/sunrise/rdk_control/run_mode.py green-capture
+  ```
+
   规划和对准期间若SEARCH只短暂发布一个新鲜的空`waiting`帧，控制器仍立即取消底盘运动，但在最多0.30 s内保留同一普通物资的三帧规划样本和对准进度；目标重新出现后继续本轮，避免视觉允许的偶发单帧掉检把控制端反复清零。窗口超时、观测过期、出现非普通/危险类别或目标身份变化仍立即清空并重新搜索。每次状态变化日志同时打印观测状态、目标名、序号、年龄、规划样本数、覆盖率、确认帧数、零轮速计数和停车请求文件状态，现场可据此区分掉框、覆盖不足、身份变化与停车测深握手未建立。
 
 直接按45°摆放的C方案可显式启用已验证的`900 mm/s × 2.8 s`出区动作。动作结束且视觉仍无目标时立即请求800 mm/s轮缘速度的向右原地差速搜索；由于左侧车轮必须由前进切为倒车，STM32会先执行800 ms零PWM换向保护。识别到目标后的3帧身份/角度确认保持300 mm/s前进并逐步转向；达到中轴对准后再停车进行双目深度和最终距离动作：
@@ -168,7 +184,7 @@ sudo env RESCUE_MATERIAL_APPROACH_ENABLED=true \
 
 每次锁定目标都会先清除上一轮触发深度结果；控制器只接受本轮停车/测深握手开始后生成且`target_name`与当前绿色普通物资一致的结果。旧时间戳结果会保持停车并等待当前结果，身份变化则故障停车。完成日志分别显示`measured_depth`和`commanded_distance`，后者为本轮实际下发给STM32的前进距离，不等同于相机测距。
 
-2026-09-09实物重新标定确认PC0方框`135°`为正常下放位置，从中位短按PB4五次得到`160°`抬升作业位。围捕必须先在300 mm停车并确认三帧零轮速，再从135°抬到160°让方框越过物块；第二段前进结束并再次确认停车后，回135°放下并套住物块。转运进入安全区时需要再次抬到160°释放/推入物块。当天V1复测中90 mm补偿的软件动作完整结束，但现场确认方框仍明显未到物块；按现场要求将机械补偿提高到200 mm，并把相机深度参考点后的最大机械越界提高到150 mm。舵机速率提高到30°/s，25°动作等待窗口缩短到1 s。定距离速度仍受正式协议限制为最高300 mm/s；进一步提速必须同步修改并烧录STM32距离控制，不能只改单侧参数。
+2026-09-04实物标定确认PC0方框`105°`为抬起/通行姿态，`125°`为接近地面但不压地的围捕姿态，方向为角度增大时下放。围捕联调必须由现场人员在启动前把方框置于105°，并显式设置`RESCUE_MATERIAL_CAPTURE_ENABLED=true`；默认材料接近流程不自动动舵机。开启后，第一段按视觉10 cm停距停车并抬框，第二段使用120 mm机械前移补偿；为满足2026-09-05现场提出的“至少再前进30 mm”，当前候选最多允许累计距离超过相机测得目标参考点20 mm。同一`measured_depth=201 mm`样本会从旧191 mm改为221 mm。该候选尚未实车验证，禁止继续自动加大；首测必须有人扶住总电源并观察是否顶碰、压住或越过物资。第二段结束会再次取消底盘动作并取得连续3帧零轮速，再以5°/s向125°下放，8 s内每0.5 s刷新一次命令。下放期间里程计超过0.5 s不新鲜、任一侧速度超过静止阈值或网关状态丢失都会故障停车。STM32当前不回传舵机实际角度，因此“8 s完成”只表示命令窗口结束，不是机械到位反馈。
 
 仅隔离测试“识别、接近、下放方框”时，可显式跳过B出区；绿色物块应放在大于300 mm停距并留有安全余量的位置：
 
@@ -243,6 +259,8 @@ RESCUE_AUTONOMOUS_MISSION=/home/sunrise/rdk_control/missions/autonomous.json
 RESCUE_ALIGNMENT_URL=http://127.0.0.1:8086/alignment.json
 # 完成架空验收前保持false；有人值守开始单次接近测试时才改为true。
 RESCUE_MATERIAL_APPROACH_ENABLED=false
+# 一次绿色物资套取默认禁止；仅在有人值守单轮测试时临时改为true。
+RESCUE_GREEN_CAPTURE_ENABLED=false
 # Xbox标准joydev映射通常不需要修改；诊断结果不同时才覆盖。
 RESCUE_GAMEPAD_DEVICE=/dev/input/js0
 RESCUE_GAMEPAD_STEERING_AXIS=0

@@ -17,6 +17,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Rescue Robot RDK mode runner")
     parser.add_argument(
         "mode", choices=("remote", "autonomous", "materials-approach",
+                         "green-capture",
                          "chassis-test", "servo-test", "gamepad",
                          "imu-bump-test", "straight-forward-3s",
                          "safe-zone-exit-b-test"))
@@ -69,6 +70,17 @@ def main() -> int:
                 "--capture-forward-offset-mm",
                 capture_forward_offset,
             ))
+        return mode_main()
+
+    if args.mode == "green-capture":
+        from green_capture import main as mode_main
+        alignment_url = os.environ.get(
+            "RESCUE_ALIGNMENT_URL",
+            "http://127.0.0.1:8086/alignment.json")
+        sys.argv = [sys.argv[0], "--gateway", args.gateway,
+                    "--alignment-url", alignment_url, *remaining]
+        if os.environ.get("RESCUE_GREEN_CAPTURE_ENABLED") == "true":
+            sys.argv.append("--permit-motion")
         return mode_main()
 
     if args.mode == "imu-bump-test":

@@ -33,7 +33,7 @@ except ImportError:
 ALIGN_FORWARD_MM_S = 300
 ALIGN_REVERSE_MM_S = -300
 ALIGN_ANGULAR_DDEG_S = 600
-DISTANCE_MAXIMUM_SPEED_MM_S = 900
+DISTANCE_MAXIMUM_SPEED_MM_S = 300
 
 # 固定摄像头没有看到普通物资时，使用已实测通过的原地差速旋转。
 # 方向-1表示向右（顺时针），800 mm/s轮缘速度按4.978 counts/mm换算
@@ -97,32 +97,28 @@ DEPTH_SPREAD_LIMIT_M = 0.08
 DEPTH_RESULT_TIMEOUT_S = 15.0
 APPROACH_DEADBAND_MM = 20
 APPROACH_TIMEOUT_MARGIN_S = 5.0
-# 方框舵机2026-09-09实物复标：PC0/JP307，135度为正常下放位置；
-# 从135度按PB4五次得到160度抬升作业位。围捕分两段：先停在300 mm
-# 并抬到160度，让方框越过物块；再前进到最终停距，最后回135度放下
-# 套住物块。转运到安全区后的再次160度释放由后续转运流程负责。
-# 每次舵机动作前都必须重新确认连续三帧零轮速；运动前关闭舵机脉冲。
+# 方框舵机2026-09-09实物复标：PC0/JP307，135度为正常下放位置，
+# 160度为抬升作业位。围捕分两段：先停在300 mm并抬框，再前进越过
+# 物块，最后回135度下放套住。每次动作前必须确认连续三帧零轮速。
 # 当前协议没有舵机位置回读，因此等待窗口只能表示命令执行时间结束，不能
 # 冒充机构已经由传感器确认到位。
 BOX_ACTUATOR_ID = 1
 BOX_RAISE_STANDOFF_MM = 300
-# 视觉给出的standoff以相机光心为参考，不是方框的套取参考点。2026-09-09
-# 2026-09-09 V1复测虽然编码器动作完整结束，但现场确认方框仍明显未到物块。
-# 按现场要求把第二段机械补偿提高到200 mm，并允许越过相机深度参考点最多
-# 150 mm。两项只作用于抬框后的第二段，不改变首次300 mm抬框停车点。
+# 视觉给出的standoff以相机光心为参考，不是方框的套取参考点。90 mm版
+# 实车完整动作后，用户确认方框仍至少需要再前进30 mm；因此围捕专用补偿
+# 当前取120 mm。该值只作用于已抬框后的第二段，不改变搜索、对中、测深或
+# 普通（不下框）接近。按10 cm视觉停距计算，目标位置会越过相机深度参考
+# 20 mm；这是用户确认的当前机械候选上限，不得继续自动增加。
 # TODO：用尺测量相机光心、方框套取基准和物块前沿的纵向偏置后替换画面值。
-BOX_CAPTURE_FORWARD_OFFSET_MM = 200
-BOX_CAPTURE_MAX_DEPTH_OVERRUN_MM = 150
+BOX_CAPTURE_FORWARD_OFFSET_MM = 120
+BOX_CAPTURE_MAX_DEPTH_OVERRUN_MM = 20
 BOX_NORMAL_TARGET_DDEG = 1350
 BOX_RAISE_TARGET_DDEG = 1600
 BOX_CAPTURE_TARGET_DDEG = BOX_NORMAL_TARGET_DDEG
-# 完整任务在进入安全区并停车后应再次使用此角度释放/推入物块。
-# 当前materials-approach只负责围捕，不会提前执行安全区释放动作。
-BOX_SAFE_ZONE_RELEASE_TARGET_DDEG = BOX_RAISE_TARGET_DDEG
-BOX_CAPTURE_RATE_DDEG_S = 300
+BOX_CAPTURE_RATE_DDEG_S = 100
 BOX_CAPTURE_COMMAND_PERIOD_S = 0.5
-BOX_RAISE_WAIT_S = 1.0
-BOX_CAPTURE_WAIT_S = 1.0
+BOX_RAISE_WAIT_S = 3.0
+BOX_CAPTURE_WAIT_S = 3.0
 BOX_CAPTURE_STOP_TIMEOUT_S = 5.0
 BOX_CAPTURE_ODOMETRY_MAX_AGE_S = 0.5
 ALIGNMENT_NO_PROGRESS_TIMEOUT_S = 5.0
@@ -344,18 +340,26 @@ class MaterialsApproachController:
             depth_result_file: Path | None = None,
             safe_zone_exit_c: bool = False,
             capture_box: bool = False,
+            initialize_box_normal: bool = False,
+            target_name: str = "",
             capture_forward_offset_mm: int =
             BOX_CAPTURE_FORWARD_OFFSET_MM) -> None:
         self.gateway = gateway
         self.motion_id_factory = motion_id_factory or self._default_motion_id
         self.safe_zone_exit_c = bool(safe_zone_exit_c)
         self.capture_box = bool(capture_box)
+        self.initialize_box_normal = bool(initialize_box_normal)
+        self.target_name = str(target_name)
         self.capture_forward_offset_mm = int(capture_forward_offset_mm)
         if not 0 <= self.capture_forward_offset_mm <= 200:
             raise ValueError(
                 "capture forward offset must be within 0..200 mm")
-        self.state = (
-            "exiting_safe_zone" if self.safe_zone_exit_c else "searching")
+        if self.initialize_box_normal:
+            self.state = "box_normal_waiting_stop"
+        elif self.safe_zone_exit_c:
+            self.state = "exiting_safe_zone"
+        else:
+            self.state = "searching"
         self.safe_zone_exit_started_at = 0.0
         self.status_ready = False
         self.last_status_at = float("-inf")
@@ -401,6 +405,7 @@ class MaterialsApproachController:
         self.capture_started_at = 0.0
         self.capture_next_command_at = 0.0
         self.capture_commanded = False
+        self.box_normal_prepared = not self.initialize_box_normal
         self.failure = ""
         self.stop_request_file = stop_request_file
         self.stop_ready_file = stop_ready_file
@@ -745,8 +750,15 @@ class MaterialsApproachController:
             observation_is_fresh(observation, now)
             and observation.get("state") in ("left", "right", "aligned")
             and isinstance(observation.get("name"), str)
-            and observation["name"].startswith(SEARCH_TARGET_NAME_PREFIX)
+            and self._target_name_is_eligible(observation["name"])
         )
+
+    def _target_name_is_eligible(self, target_name: str) -> bool:
+        """Apply an exact target lock when a one-shot mode requests one."""
+
+        if self.target_name:
+            return target_name == self.target_name
+        return target_name.startswith(SEARCH_TARGET_NAME_PREFIX)
 
     def _fresh_search_waiting(
             self, observation: dict[str, Any], now: float) -> bool:
@@ -772,7 +784,7 @@ class MaterialsApproachController:
             observation.get("state") in ("left", "right", "aligned")
             and isinstance(target_name, str)
             and bool(target_name)
-            and not target_name.startswith(SEARCH_TARGET_NAME_PREFIX)
+            and not self._target_name_is_eligible(target_name)
         )
 
     def _fresh_empty_search_frame(
@@ -921,6 +933,13 @@ class MaterialsApproachController:
                     "capture_waiting_stop", "capturing"):
                 self._fail("gateway status lost during box capture")
             elif (
+                    self.state == "box_normalizing"
+                    or (self.state == "box_normal_waiting_stop"
+                        and self.capture_stop_started_at > 0.0)):
+                self._fail("gateway status lost while preparing box normal pose")
+            elif self.initialize_box_normal and not self.box_normal_prepared:
+                self.state = "box_normal_waiting_stop"
+            elif (
                     self.state == "exiting_safe_zone"
                     and self.safe_zone_exit_started_at > 0.0):
                 self._fail("gateway status lost during safe-zone exit")
@@ -928,6 +947,55 @@ class MaterialsApproachController:
                 self.state = "exiting_safe_zone"
             else:
                 self.state = "searching"
+            return self.state
+
+        if self.state == "box_normal_waiting_stop":
+            self._cancel()
+            if self.capture_stop_started_at == 0.0:
+                self.capture_stop_started_at = now
+            if now - self.capture_stop_started_at >= BOX_CAPTURE_STOP_TIMEOUT_S:
+                self._fail("chassis did not stop before preparing box normal pose")
+                return self.state
+            if self.settled_samples < SETTLED_SAMPLES:
+                return self.state
+            self.gateway.send_actuator(
+                BOX_ACTUATOR_ID,
+                1,
+                BOX_NORMAL_TARGET_DDEG,
+                BOX_CAPTURE_RATE_DDEG_S,
+            )
+            self.capture_started_at = now
+            self.capture_next_command_at = now + BOX_CAPTURE_COMMAND_PERIOD_S
+            self.state = "box_normalizing"
+            return self.state
+
+        if self.state == "box_normalizing":
+            self._cancel()
+            if now - self.last_odometry_at > BOX_CAPTURE_ODOMETRY_MAX_AGE_S:
+                self._fail("odometry became stale while preparing box normal pose")
+                return self.state
+            chassis_moving = (
+                abs(self.last_left_speed) > SETTLED_SPEED_MM_S
+                or abs(self.last_right_speed) > SETTLED_SPEED_MM_S
+            )
+            if chassis_moving:
+                self._fail("chassis moved while preparing box normal pose")
+                return self.state
+            if now >= self.capture_next_command_at:
+                self.gateway.send_actuator(
+                    BOX_ACTUATOR_ID,
+                    1,
+                    BOX_NORMAL_TARGET_DDEG,
+                    BOX_CAPTURE_RATE_DDEG_S,
+                )
+                self.capture_next_command_at = now + BOX_CAPTURE_COMMAND_PERIOD_S
+            if now - self.capture_started_at < BOX_CAPTURE_WAIT_S:
+                return self.state
+            self.gateway.send_actuator(BOX_ACTUATOR_ID, 0, 0, 0)
+            self.box_normal_prepared = True
+            self.capture_stop_started_at = 0.0
+            self.settled_samples = 0
+            self.state = "searching"
             return self.state
 
         if self.state == "exiting_safe_zone":
@@ -1353,15 +1421,24 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--capture-box", action="store_true",
         help=(
-            "at 300 mm raise the calibrated PC0 box from its normal "
-            "135-degree pose to 160 degrees, approach, then return it to "
-            "135 degrees to enclose the target"))
+            "at 300 mm raise PC0 from 135 to 160 degrees, approach, then "
+            "return to 135 degrees to enclose one green payload"))
     parser.add_argument(
         "--capture-forward-offset-mm", type=int,
         default=BOX_CAPTURE_FORWARD_OFFSET_MM,
         help=(
             "capture-only extra forward travel after the vision standoff; "
             "must be within 0..200 mm"))
+    parser.add_argument(
+        "--target-name", default="",
+        help=(
+            "optional exact visual class allowed to enter alignment; the "
+            "ordinary_ prefix remains the default for existing modes"))
+    parser.add_argument(
+        "--initialize-box-normal", action="store_true",
+        help=(
+            "after three zero-speed samples, command the calibrated 135-degree "
+            "normal box pose before SEARCH begins"))
     exit_group = parser.add_mutually_exclusive_group()
     exit_group.add_argument(
         "--safe-zone-exit-b", action="store_true",
@@ -1505,6 +1582,8 @@ def main() -> int:
             depth_result_file=args.depth_result_file,
             safe_zone_exit_c=continuous_exit,
             capture_box=args.capture_box,
+            initialize_box_normal=args.initialize_box_normal,
+            target_name=args.target_name,
             capture_forward_offset_mm=args.capture_forward_offset_mm)
         last_state = "exiting_safe_zone" if args.safe_zone_exit_b else ""
         last_observation: dict[str, Any] = {}

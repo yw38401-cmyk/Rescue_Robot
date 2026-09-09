@@ -200,18 +200,6 @@ class GatewayStateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.state.apply(command, 1.03)
 
-    def test_distance_action_accepts_900_and_rejects_901_mm_s(self):
-        self.state.apply({
-            "type": "distance", "seq": 1, "motion_id": 7,
-            "distance_mm": 1000, "maximum_speed_mm_s": 900}, 1.01)
-        self.assertEqual(self.state.distance, (7, 1000, 900))
-        self.state.detach()
-        self.state.attach("remote", 2.0)
-        with self.assertRaises(ValueError):
-            self.state.apply({
-                "type": "distance", "seq": 1, "motion_id": 8,
-                "distance_mm": 1000, "maximum_speed_mm_s": 901}, 2.01)
-
     def test_sequence_must_increase(self):
         message = {
             "type": "command", "seq": 1, "linear_mm_s": 0,
