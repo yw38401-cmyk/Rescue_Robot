@@ -1,0 +1,19 @@
+[Unit]
+Description=Rescue vision v3: fast single-eye SEARCH and isolated lock owner
+After=network.target robot-gateway.service
+Wants=robot-gateway.service
+Conflicts=rescue-triggered-depth-verify.service rescue-final-materials-vision.service rescue-final-materials-switching-vision.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/sunrise/final_materials_control_runtime_v3
+EnvironmentFile=-/etc/rescue-robot/robot_modes.env
+ExecStart=/usr/bin/bash /home/sunrise/final_materials_control_runtime_v3/start_final_materials_control_vision.sh
+KillSignal=SIGINT
+KillMode=control-group
+TimeoutStopSec=25
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
