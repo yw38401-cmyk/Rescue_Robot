@@ -163,8 +163,8 @@ class GatewayState:
                 raise ValueError("motion_id outside 1..65535")
             if not 1 <= distance_mm <= 4000:
                 raise ValueError("distance outside 1..4000 mm")
-            if not 80 <= maximum_speed <= 300:
-                raise ValueError("distance speed outside 80..300 mm/s")
+            if not 80 <= maximum_speed <= 900:
+                raise ValueError("distance speed outside 80..900 mm/s")
             candidate = (motion_id, distance_mm, maximum_speed)
             if self.motion_kind in ("velocity", "pivot"):
                 raise ValueError("cancel active motion before distance action")

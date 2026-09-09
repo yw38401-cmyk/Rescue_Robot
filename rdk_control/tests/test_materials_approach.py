@@ -30,8 +30,10 @@ from materials_approach import (  # noqa: E402
     BOX_RAISE_STANDOFF_MM,
     BOX_CAPTURE_FORWARD_OFFSET_MM,
     BOX_CAPTURE_MAX_DEPTH_OVERRUN_MM,
+    BOX_NORMAL_TARGET_DDEG,
     BOX_RAISE_TARGET_DDEG,
     BOX_RAISE_WAIT_S,
+    BOX_SAFE_ZONE_RELEASE_TARGET_DDEG,
     DISTANCE_MAXIMUM_SPEED_MM_S,
     FORWARD_MIN_TURN_RADIUS_MM,
     MaterialsApproachController,
@@ -907,6 +909,16 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(state, "complete")
         self.assertEqual(self.gateway.distances, [])
 
+    def test_capture_angles_match_2026_09_09_button_calibration(self):
+        self.assertEqual(BOX_NORMAL_TARGET_DDEG, 1350)
+        self.assertEqual(BOX_RAISE_TARGET_DDEG, 1600)
+        self.assertEqual(BOX_CAPTURE_TARGET_DDEG, 1350)
+        self.assertEqual(BOX_SAFE_ZONE_RELEASE_TARGET_DDEG, 1600)
+        self.assertEqual(BOX_RAISE_TARGET_DDEG - BOX_CAPTURE_TARGET_DDEG, 250)
+        self.assertEqual(BOX_CAPTURE_RATE_DDEG_S, 300)
+        self.assertEqual(BOX_RAISE_WAIT_S, 1.0)
+        self.assertEqual(BOX_CAPTURE_WAIT_S, 1.0)
+
     def test_capture_raises_at_300_then_drives_to_final_standoff_and_lowers(self):
         gateway = FakeGateway()
         motion_ids = iter((42, 43))
@@ -982,7 +994,7 @@ class ControllerTests(unittest.TestCase):
             controller.total_commanded_distance_mm,
             434 + BOX_CAPTURE_FORWARD_OFFSET_MM)
 
-    def test_capture_forward_offset_has_bounded_depth_overrun(self):
+    def test_capture_offset_is_bounded_for_near_target(self):
         gateway = FakeGateway()
         controller = MaterialsApproachController(
             gateway, motion_id_factory=lambda: 42, capture_box=True)
@@ -991,11 +1003,12 @@ class ControllerTests(unittest.TestCase):
         state = controller._start_approach_plan(0, 1.0)
 
         self.assertEqual(state, "capture_raise_waiting_stop")
-        self.assertEqual(
+        self.assertEqual(controller.capture_final_distance_mm, 200)
+        self.assertLessEqual(
             controller.capture_final_distance_mm,
             80 + BOX_CAPTURE_MAX_DEPTH_OVERRUN_MM)
 
-    def test_capture_candidate_adds_exactly_thirty_mm_to_last_field_run(self):
+    def test_capture_uses_requested_two_hundred_mm_offset(self):
         gateway = FakeGateway()
         controller = MaterialsApproachController(
             gateway, motion_id_factory=lambda: 42, capture_box=True)
@@ -1004,9 +1017,7 @@ class ControllerTests(unittest.TestCase):
         state = controller._start_approach_plan(101, 1.0)
 
         self.assertEqual(state, "capture_raise_waiting_stop")
-        self.assertEqual(controller.capture_final_distance_mm, 221)
-        self.assertEqual(
-            controller.capture_final_distance_mm - 191, 30)
+        self.assertEqual(controller.capture_final_distance_mm, 301)
 
     def test_capture_faults_if_chassis_moves_while_raising(self):
         gateway = FakeGateway()

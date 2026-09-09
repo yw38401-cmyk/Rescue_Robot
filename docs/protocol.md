@@ -173,7 +173,7 @@ STM32 只有收到合法的 `START_ACK(result=1)` 后才可进入 `RUNNING`。�
 | ---: | --- | --- | --- |
 | 0 | `uint16` | `motion_id` | 非零动作编号；同一动作重发必须保持不变 |
 | 2 | `uint16` | `distance_mm` | 前进距离，首版允许 1～4000 mm |
-| 4 | `uint16` | `maximum_speed_mm_s` | 最大线速度，首版允许 80～300 mm/s |
+| 4 | `uint16` | `maximum_speed_mm_s` | 最大线速度，当前允许80～900 mm/s；超过300 mm/s进入高速直行PWM包络 |
 | 6 | `uint8` | `flags` | 首版必须为 0 |
 | 7 | — | `reserved` | 必须为 0 |
 

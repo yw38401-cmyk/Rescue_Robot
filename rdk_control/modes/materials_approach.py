@@ -33,7 +33,7 @@ except ImportError:
 ALIGN_FORWARD_MM_S = 300
 ALIGN_REVERSE_MM_S = -300
 ALIGN_ANGULAR_DDEG_S = 600
-DISTANCE_MAXIMUM_SPEED_MM_S = 300
+DISTANCE_MAXIMUM_SPEED_MM_S = 900
 
 # 固定摄像头没有看到普通物资时，使用已实测通过的原地差速旋转。
 # 方向-1表示向右（顺时针），800 mm/s轮缘速度按4.978 counts/mm换算
@@ -97,27 +97,32 @@ DEPTH_SPREAD_LIMIT_M = 0.08
 DEPTH_RESULT_TIMEOUT_S = 15.0
 APPROACH_DEADBAND_MM = 20
 APPROACH_TIMEOUT_MARGIN_S = 5.0
-# 方框舵机实物标定：PC0/JP307，105度为抬起姿态，125度为下放且不压地。
-# 围捕分两段：先停在300 mm并抬框，再前进到视觉给出的最终停距，最后
-# 下框。每次舵机动作前都必须重新确认连续三帧零轮速；运动前关闭舵机脉冲。
+# 方框舵机2026-09-09实物复标：PC0/JP307，135度为正常下放位置；
+# 从135度按PB4五次得到160度抬升作业位。围捕分两段：先停在300 mm
+# 并抬到160度，让方框越过物块；再前进到最终停距，最后回135度放下
+# 套住物块。转运到安全区后的再次160度释放由后续转运流程负责。
+# 每次舵机动作前都必须重新确认连续三帧零轮速；运动前关闭舵机脉冲。
 # 当前协议没有舵机位置回读，因此等待窗口只能表示命令执行时间结束，不能
 # 冒充机构已经由传感器确认到位。
 BOX_ACTUATOR_ID = 1
 BOX_RAISE_STANDOFF_MM = 300
-# 视觉给出的standoff以相机光心为参考，不是方框的套取参考点。90 mm版
-# 实车完整动作后，用户确认方框仍至少需要再前进30 mm；因此围捕专用补偿
-# 当前取120 mm。该值只作用于已抬框后的第二段，不改变搜索、对中、测深或
-# 普通（不下框）接近。按10 cm视觉停距计算，目标位置会越过相机深度参考
-# 20 mm；这是用户确认的当前机械候选上限，不得继续自动增加。
+# 视觉给出的standoff以相机光心为参考，不是方框的套取参考点。2026-09-09
+# 2026-09-09 V1复测虽然编码器动作完整结束，但现场确认方框仍明显未到物块。
+# 按现场要求把第二段机械补偿提高到200 mm，并允许越过相机深度参考点最多
+# 150 mm。两项只作用于抬框后的第二段，不改变首次300 mm抬框停车点。
 # TODO：用尺测量相机光心、方框套取基准和物块前沿的纵向偏置后替换画面值。
-BOX_CAPTURE_FORWARD_OFFSET_MM = 120
-BOX_CAPTURE_MAX_DEPTH_OVERRUN_MM = 20
-BOX_RAISE_TARGET_DDEG = 1050
-BOX_CAPTURE_TARGET_DDEG = 1250
-BOX_CAPTURE_RATE_DDEG_S = 50
+BOX_CAPTURE_FORWARD_OFFSET_MM = 200
+BOX_CAPTURE_MAX_DEPTH_OVERRUN_MM = 150
+BOX_NORMAL_TARGET_DDEG = 1350
+BOX_RAISE_TARGET_DDEG = 1600
+BOX_CAPTURE_TARGET_DDEG = BOX_NORMAL_TARGET_DDEG
+# 完整任务在进入安全区并停车后应再次使用此角度释放/推入物块。
+# 当前materials-approach只负责围捕，不会提前执行安全区释放动作。
+BOX_SAFE_ZONE_RELEASE_TARGET_DDEG = BOX_RAISE_TARGET_DDEG
+BOX_CAPTURE_RATE_DDEG_S = 300
 BOX_CAPTURE_COMMAND_PERIOD_S = 0.5
-BOX_RAISE_WAIT_S = 5.0
-BOX_CAPTURE_WAIT_S = 8.0
+BOX_RAISE_WAIT_S = 1.0
+BOX_CAPTURE_WAIT_S = 1.0
 BOX_CAPTURE_STOP_TIMEOUT_S = 5.0
 BOX_CAPTURE_ODOMETRY_MAX_AGE_S = 0.5
 ALIGNMENT_NO_PROGRESS_TIMEOUT_S = 5.0
@@ -1348,9 +1353,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--capture-box", action="store_true",
         help=(
-            "after approach and three fresh zero-speed samples, lower the "
-            "calibrated PC0 box from the manually prepared 105-degree pose "
-            "to 125 degrees"))
+            "at 300 mm raise the calibrated PC0 box from its normal "
+            "135-degree pose to 160 degrees, approach, then return it to "
+            "135 degrees to enclose the target"))
     parser.add_argument(
         "--capture-forward-offset-mm", type=int,
         default=BOX_CAPTURE_FORWARD_OFFSET_MM,

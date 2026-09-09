@@ -185,6 +185,20 @@ int main(void)
   assert(status.pwm[0] > 0U && status.pwm[3] > 0U);
   ChassisController_EmergencyStop();
 
+  /* 比赛定距离动作允许900 mm/s；901仍拒绝，并启用高速PWM包络。 */
+  ResetController();
+  ChassisController_SetSafetyPermit(true);
+  assert(ChassisController_StartDistance(1000L, 900U, 30000U));
+  mock_tick = 20U;
+  ChassisController_Task();
+  status = ReadStatus();
+  assert(status.mode == CHASSIS_MODE_DISTANCE);
+  assert(status.left_target_x100 > 0L);
+  ChassisController_EmergencyStop();
+  ResetController();
+  ChassisController_SetSafetyPermit(true);
+  assert(!ChassisController_StartDistance(1000L, 901U, 30000U));
+
   /* 倒车使用独立方向和+2.5度起始航向，不允许复用前进方向脚。 */
   ResetController();
   ChassisController_SetSafetyPermit(true);

@@ -49,7 +49,7 @@
             <InvalidFlash>1</InvalidFlash>
           </TargetStatus>
           <OutputDirectory>stm32_firmware\</OutputDirectory>
-          <OutputName>servo_gimbal_step_5deg_270</OutputName>
+          <OutputName>pc0_servo_center_135deg</OutputName>
           <CreateExecutable>1</CreateExecutable>
           <CreateLib>0</CreateLib>
           <CreateHexFile>1</CreateHexFile>
@@ -396,14 +396,14 @@
               <FilePath>../Core/Src/main.c</FilePath>
             </File>
             <File>
-              <FileName>servo_test.c</FileName>
+              <FileName>pc0_servo_center.c</FileName>
               <FileType>1</FileType>
-              <FilePath>../Core/Src/servo_test.c</FilePath>
+              <FilePath>../Core/Src/pc0_servo_center.c</FilePath>
             </File>
             <File>
-              <FileName>servo_test.h</FileName>
+              <FileName>pc0_servo_center.h</FileName>
               <FileType>5</FileType>
-              <FilePath>../Core/Inc/servo_test.h</FilePath>
+              <FilePath>../Core/Inc/pc0_servo_center.h</FilePath>
             </File>
             <File>
               <FileName>gpio.c</FileName>

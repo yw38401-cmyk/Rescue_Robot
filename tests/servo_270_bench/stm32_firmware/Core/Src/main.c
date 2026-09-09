@@ -2,7 +2,7 @@
 /**
   ******************************************************************************
   * @file           : main.c
-  * @brief          : Standalone 270-degree servo bench test
+  * @brief          : PC0 servo 135-degree electrical-centre firmware
   ******************************************************************************
   */
 /* USER CODE END Header */
@@ -12,7 +12,7 @@
 #include "gpio.h"
 
 /* USER CODE BEGIN Includes */
-#include "servo_test.h"
+#include "pc0_servo_center.h"
 /* USER CODE END Includes */
 
 void SystemClock_Config(void);
@@ -25,15 +25,15 @@ int main(void)
   MX_GPIO_Init();
   MX_TIM5_Init();
 
-  if (ServoTest_Init() != HAL_OK)
+  if (PC0ServoCenter_Init() != HAL_OK)
   {
-    ServoTest_EmergencyStop();
+    PC0ServoCenter_EmergencyStop();
     Error_Handler();
   }
 
   while (1)
   {
-    ServoTest_Task();
+    PC0ServoCenter_Task();
   }
 }
 
@@ -74,7 +74,7 @@ void SystemClock_Config(void)
 
 void Error_Handler(void)
 {
-  ServoTest_EmergencyStop();
+  PC0ServoCenter_EmergencyStop();
   __disable_irq();
   while (1)
   {

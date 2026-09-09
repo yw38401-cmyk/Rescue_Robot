@@ -312,7 +312,7 @@ static void HandleDistance(const uint8_t *payload, uint32_t now)
   uint16_t speed_mm_s = ReadU16(&payload[4]);
   bool valid = motion_armed && (motion_id != 0U) &&
       (distance_mm >= 1U) && (distance_mm <= 4000U) &&
-      (speed_mm_s >= 80U) && (speed_mm_s <= 300U) &&
+      (speed_mm_s >= 80U) && (speed_mm_s <= 900U) &&
       (payload[6] == 0U) && (payload[7] == 0U);
   if (!valid)
   {

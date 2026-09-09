@@ -1,0 +1,18 @@
+[Unit]
+Description=Rescue robot final four-material persistent vision
+After=network.target robot-gateway.service
+Wants=robot-gateway.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/sunrise/final_materials_control_runtime_v1
+EnvironmentFile=-/etc/rescue-robot/robot_modes.env
+ExecStart=/usr/bin/bash /home/sunrise/final_materials_control_runtime_v1/start_final_materials_control_vision.sh
+KillSignal=SIGINT
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

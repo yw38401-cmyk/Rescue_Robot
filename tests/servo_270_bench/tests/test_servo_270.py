@@ -4,75 +4,69 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADER = (ROOT / "stm32_firmware/Core/Inc/servo_test.h").read_text(encoding="utf-8")
-SOURCE = (ROOT / "stm32_firmware/Core/Src/servo_test.c").read_text(encoding="utf-8")
+HEADER = (ROOT / "stm32_firmware/Core/Inc/pc0_servo_center.h").read_text(
+    encoding="utf-8"
+)
+SOURCE = (ROOT / "stm32_firmware/Core/Src/pc0_servo_center.c").read_text(
+    encoding="utf-8"
+)
+MAIN = (ROOT / "stm32_firmware/Core/Src/main.c").read_text(encoding="utf-8")
+GPIO = (ROOT / "stm32_firmware/Core/Src/gpio.c").read_text(encoding="utf-8")
 
 
-def macro(name: str) -> int:
+def unsigned_macro(name: str) -> int:
     match = re.search(rf"^#define\s+{name}\s+(\d+)U", HEADER, re.MULTILINE)
     if match is None:
-        raise AssertionError(f"missing integer macro {name}")
+        raise AssertionError(f"missing unsigned macro {name}")
     return int(match.group(1))
 
 
-class Servo270StaticTest(unittest.TestCase):
-    def test_user_supplied_pulse_mapping(self):
-        self.assertEqual(macro("SERVO_TEST_MIN_PULSE_US"), 500)
-        self.assertEqual(macro("SERVO_TEST_CENTER_PULSE_US"), 1500)
-        self.assertEqual(macro("SERVO_TEST_MAX_PULSE_US"), 2500)
-        self.assertEqual((1500 - 500) * 135, 135000)
-        self.assertEqual((2500 - 500) * 135, 270000)
+def signed_macro(name: str) -> int:
+    match = re.search(rf"^#define\s+{name}\s+(\d+)L", HEADER, re.MULTILINE)
+    if match is None:
+        raise AssertionError(f"missing signed macro {name}")
+    return int(match.group(1))
 
-    def test_both_reset_positions_are_electrical_center(self):
-        self.assertEqual(macro("SERVO_BOX_RESET_PULSE_US"), 1500)
-        self.assertEqual(macro("SERVO_CAMERA_RESET_PULSE_US"), 1500)
 
-    def test_confirmed_physical_mapping_is_explicit(self):
-        self.assertIn("PC0/JP307驱动下方方框", HEADER)
-        self.assertIn("PC1/JP308驱动云台", HEADER)
-        self.assertIn("ServoTest_SetBothOutputsHigh();", SOURCE)
-        self.assertIn("ServoTest_SetBoxOutputLow();", SOURCE)
-        self.assertIn("ServoTest_SetCameraOutputLow();", SOURCE)
+class PC0ServoCenterStaticTest(unittest.TestCase):
+    def test_center_is_user_confirmed_135_degrees_and_1500_us(self):
+        self.assertEqual(signed_macro("PC0_SERVO_CENTER_ANGLE_MDEG"), 135000)
+        self.assertEqual(unsigned_macro("PC0_SERVO_CENTER_PULSE_US"), 1500)
+        self.assertEqual(unsigned_macro("PC0_SERVO_FRAME_US"), 20000)
 
-    def test_default_is_disabled_and_dual_button_locks(self):
-        self.assertIn("volatile uint8_t g_servo_test_enabled = 0U;", SOURCE)
-        self.assertIn("ServoTest_SetAllOutputsLow();", SOURCE)
-        self.assertIn("g_servo_test_locked = 1U;", SOURCE)
-        self.assertIn("HAL_GPIO_ReadPin(KEY_RED_GPIO_Port, KEY_RED_Pin)", SOURCE)
-        self.assertIn("HAL_GPIO_ReadPin(KEY_BLUE_GPIO_Port, KEY_BLUE_Pin)", SOURCE)
+    def test_pc0_starts_automatically_without_button_gate(self):
+        self.assertIn("PC0ServoCenter_Init()", MAIN)
+        self.assertIn("g_pc0_servo_enabled = 1U;", SOURCE)
+        self.assertNotIn("HAL_GPIO_ReadPin", SOURCE)
 
-    def test_pb3_commands_both_reset_pulses(self):
-        self.assertIn("g_servo_box_pulse_us = SERVO_BOX_RESET_PULSE_US;", SOURCE)
-        self.assertIn("g_servo_camera_pulse_us = SERVO_CAMERA_RESET_PULSE_US;", SOURCE)
-        self.assertIn("g_servo_test_enabled = 1U;", SOURCE)
-
-    def test_camera_step_is_five_degrees_and_bounded(self):
-        self.assertIn("#define SERVO_CAMERA_STEP_MDEG          5000L", HEADER)
-        self.assertIn("#define SERVO_MIN_ANGLE_MDEG               0L", HEADER)
-        self.assertIn("#define SERVO_MAX_ANGLE_MDEG          270000L", HEADER)
-        self.assertIn("ServoTest_MoveCameraOneStep(1L);", SOURCE)
-        self.assertIn("ServoTest_MoveCameraOneStep(-1L);", SOURCE)
-        self.assertIn("g_servo_camera_pulse_us =", SOURCE)
-
-    def test_angle_to_pulse_examples(self):
-        def pulse(angle_mdeg: int) -> int:
-            if angle_mdeg <= 0:
-                return 500
-            if angle_mdeg >= 270000:
-                return 2500
-            return 500 + (angle_mdeg + 67) // 135
-
-        self.assertEqual(pulse(0), 500)
-        self.assertEqual(pulse(135000), 1500)
-        self.assertEqual(pulse(140000), 1537)
-        self.assertEqual(pulse(130000), 1463)
-        self.assertEqual(pulse(270000), 2500)
-
-    def test_interrupt_contains_no_blocking_calls(self):
+    def test_only_pc0_is_pulsed(self):
         callback = SOURCE.split("void HAL_TIM_PeriodElapsedCallback", 1)[1]
         callback = callback.split("void HAL_TIM_OC_DelayElapsedCallback", 1)[0]
-        self.assertNotIn("HAL_Delay", callback)
-        self.assertNotIn("HAL_UART_Transmit", callback)
+        self.assertIn("PC0ServoCenter_SetPC0High();", callback)
+        self.assertIn("PC0ServoCenter_SetPC1Low();", callback)
+
+    def test_pc0_is_lowered_at_compare_edge(self):
+        callback = SOURCE.split("void HAL_TIM_OC_DelayElapsedCallback", 1)[1]
+        self.assertIn("HAL_TIM_ACTIVE_CHANNEL_1", callback)
+        self.assertIn("PC0ServoCenter_SetPC0Low();", callback)
+
+    def test_gpio_default_keeps_servos_and_motor_directions_low(self):
+        self.assertIn(
+            "SERVO_1_Pin|SERVO_2_Pin|M3_IN2_Pin|M4_IN1_Pin", GPIO
+        )
+        self.assertIn("GPIO_PIN_RESET", GPIO)
+
+    def test_error_path_disables_the_servo_signal(self):
+        self.assertIn("PC0ServoCenter_EmergencyStop();", MAIN)
+        emergency = SOURCE.split("void PC0ServoCenter_EmergencyStop", 1)[1]
+        emergency = emergency.split("void HAL_TIM_PeriodElapsedCallback", 1)[0]
+        self.assertIn("g_pc0_servo_enabled = 0U;", emergency)
+        self.assertIn("PC0ServoCenter_SetPC0Low();", emergency)
+
+    def test_interrupt_callbacks_have_no_blocking_calls(self):
+        callbacks = SOURCE.split("void HAL_TIM_PeriodElapsedCallback", 1)[1]
+        self.assertNotIn("HAL_Delay", callbacks)
+        self.assertNotIn("HAL_UART_Transmit", callbacks)
 
 
 if __name__ == "__main__":

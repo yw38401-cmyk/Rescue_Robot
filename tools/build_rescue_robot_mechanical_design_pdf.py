@@ -16,7 +16,7 @@ import build_rescue_robot_software_design_pdf as design
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET = ROOT / "assets" / "mechanical_design"
-OUTPUT = ROOT / "output" / "pdf" / "智能救援小车机械设计说明_连续排版版.pdf"
+OUTPUT = ROOT / "output" / "pdf" / "智能救援小车机械设计说明_项目交流版_实物图增强.pdf"
 PAGE_W, PAGE_H = A4
 
 
@@ -89,6 +89,39 @@ def photo(filename, caption, max_w=154 * mm, max_h=70 * mm):
 def chapter_photo(title_flowable, filename, caption, max_w=154 * mm, max_h=70 * mm):
     """Keep a chapter heading with its opening figure to avoid an orphaned title."""
     return KeepTogether([title_flowable, photo(filename, caption, max_w=max_w, max_h=max_h)])
+
+
+def photo_pair(left_filename, left_caption, right_filename, right_caption,
+               cell_w=77 * mm, max_h=54 * mm):
+    """Place two related prototype photographs on one row with separate captions."""
+    caption_style = ParagraphStyle(
+        "MechPairCaption", fontName="CN", fontSize=7.1, leading=9.2,
+        alignment=TA_CENTER, textColor=colors.HexColor("#607080"),
+    )
+
+    def image_cell(filename):
+        path = ASSET / filename
+        with PILImage.open(path) as im:
+            w, h = im.size
+        scale = min((cell_w - 3 * mm) / w, max_h / h)
+        item = Image(str(path), width=w * scale, height=h * scale)
+        item.hAlign = "CENTER"
+        return item
+
+    grid = Table([
+        [image_cell(left_filename), image_cell(right_filename)],
+        [Paragraph(left_caption, caption_style), Paragraph(right_caption, caption_style)],
+    ], colWidths=[cell_w, cell_w], hAlign="CENTER", splitByRow=0)
+    grid.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 1 * mm),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 1 * mm),
+        ("TOPPADDING", (0, 0), (-1, 0), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 1.1 * mm),
+        ("TOPPADDING", (0, 1), (-1, 1), 0),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 1.8 * mm),
+    ]))
+    return KeepTogether([grid])
 
 
 def note(title, body):
@@ -165,6 +198,7 @@ def build_story():
         (2, "12.2　主要风险与改进"),
         (2, "12.3　异常时安全停止"),
         (1, "附录：机械设计术语"),
+        (1, "附录：实物结构照片对照"),
     ], title=False)
     story += [NextPageTemplate("body"), PageBreak()]
 
@@ -203,7 +237,12 @@ def build_story():
         "前端为目标交互区，中部为计算与电源区，两侧和四角保留轮组及机构运动空间。",
     ])
     story += [note("布局评审方法", "以整车三视图为入口，分别检查外包络、机构扫掠、轮组接地和常用接口可达性；三项视图结论必须与最终装配姿态一致，不能只依赖单一观察方向。")]
-    story += [photo("vehicle_views.png", "图 2-1 整车俯视、侧视与正视布局", max_h=77 * mm)]
+    story += [photo("vehicle_views.png", "图 2-1 整车俯视、侧视与正视布局", max_h=60 * mm)]
+    story += [photo("real_vehicle.jpg", "图 2-2 当前样车实物总览：双层车架、四轮底盘、上层视觉与前置机构", max_h=66 * mm)]
+    story += [P(
+        "实物图可以看到各功能区已经按前部任务、中部承载和顶部感知进行布置。当前线束仍属于联调状态，正式装车时还需要补齐分组固定、接口应力释放和活动范围检查。",
+        "s",
+    )]
     story += [heading("2.2 功能分区与空间流线", 2), table([
         ["区域", "主要部件", "布局价值"],
         ["前部任务区", "套取机构、相机云台", "缩短观察到接触的空间链路，避免目标进入车体内部"],
@@ -272,6 +311,11 @@ def build_story():
         "左右对称布局便于保持横向重心居中，也便于单轮更换和逐轮检查。",
     ])
     story += [photo("motor_wheel.png", "图 5-1 电机、支架与橡胶轮组合", max_h=76 * mm)]
+    story += [photo("real_motor_wheel.jpg", "图 5-2 MG310电机、支架与65 mm橡胶轮实物安装", max_h=60 * mm)]
+    story += [P(
+        "照片中的电机与车轮安装关系便于从外侧检查轮毂、支架和编码器端。轮组最终验收仍要在四轮落地状态下确认共同接地、轴线和平行度。",
+        "s",
+    )]
     story += [heading("5.2 电机轮组安装", 2), table([
         ["对象", "机械要求", "验证重点"],
         ["电机支架", "定位可靠、受力面贴合、紧固件防松", "负载运行后无位移和裂纹"],
@@ -295,6 +339,11 @@ def build_story():
     ])
     story += [note("堆叠设计判据", "有效堆叠必须同时满足独立承载、板底绝缘、电池可取出、总电源可快速断开和热量可释放；只缩短投影尺寸但遮挡接口或压迫电池不属于合格紧凑化。")]
     story += [photo("battery_control_stack.png", "图 6-1 电池仓与控制板的局部堆叠方案", max_h=79 * mm)]
+    story += [photo("real_battery_stack.jpg", "图 6-2 电池仓上方独立承载板卡的实物堆叠状态", max_h=61 * mm)]
+    story += [P(
+        "实物中电池保持在低位，板卡由独立框架和支柱承载，没有直接压在电池外壳上。该结构节省了底板平面，但必须继续检查板底绝缘、电池取出路径和线束弯折余量。",
+        "s",
+    )]
     story += [heading("6.2 低重心与防护", 2), table([
         ["设计点", "优势", "必须控制的风险"],
         ["电池低位放置", "主要质量靠近底板，降低俯仰和转向时的倾覆趋势", "固定可靠，不与底板或紧固件磨损"],
@@ -318,6 +367,15 @@ def build_story():
         "安装位置靠近车体中心线，降低左右载荷偏置，同时与云台和套取机构扫掠区保持距离。",
     ])
     story += [photo("rdk_layout.png", "图 7-1 RDK及计算相关板卡的顶层布置", max_h=84 * mm)]
+    story += [photo_pair(
+        "real_rdk_close.jpg", "图 7-2 RDK X5与散热器的局部安装",
+        "real_rdk_layout.jpg", "图 7-3 RDK、相机支架和接口的侧向关系",
+        max_h=52 * mm,
+    )]
+    story += [P(
+        "两张实物图说明RDK已经布置在车体上层，散热器和常用接口能够从上方接近。正式线束需要在接口附近增加固定点，避免调试线和相机排线把拉力传到板端插座。",
+        "s",
+    )]
     story += [heading("7.2 散热与接口可达性", 2), table([
         ["项目", "设计措施", "带来的价值"],
         ["散热面", "板卡上方和四周保留空气空间，不以密闭罩压住散热区域", "降低持续计算时热量积聚"],
@@ -341,6 +399,11 @@ def build_story():
     ])
     story += [note("视觉结构一致性", "相机机械零位、车体中心线和识别标定共同构成视觉基准。支架复装、碰撞或紧固位置变化后，应先复核机械关系，再判断是否需要重新标定。")]
     story += [photo("camera_gimbal.png", "图 8-1 相机云台支架结构", max_h=83 * mm)]
+    story += [photo("real_camera_gimbal.jpg", "图 8-2 GS130W双目相机、支架与云台舵机实物", max_h=62 * mm)]
+    story += [P(
+        "正面照片可以直接核对双目相机相对车体中心的位置、支架宽度和舵机安装关系。排线在云台转动时不能折死或卷入转轴，最终软限位应小于实物机械极限。",
+        "s",
+    )]
     story += [heading("8.2 视野与运动包络", 2), table([
         ["检查项", "要求", "风险控制"],
         ["镜头视野", "车体和机构不过度遮挡近场与目标区域", "用实际图像确认，不只看CAD视线"],
@@ -363,6 +426,11 @@ def build_story():
         "大开口结构提高不同目标姿态的容纳能力，也便于相机观察目标是否仍在作用区。",
     ])
     story += [photo("capture_mechanism.png", "图 9-1 前置方框式套取机构", max_h=78 * mm)]
+    story += [photo("real_capture_mechanism.jpg", "图 9-2 前置方框、驱动舵机与车体前端的实物关系", max_h=48 * mm)]
+    story += [P(
+        "实物图显示方框位于两前轮之间并伸出车体前方，目标接触区域清楚。后续需要在全部摆动范围内检查方框与轮胎、地面、相机视野及舵机线束是否干涉。",
+        "s",
+    )]
     story += [heading("9.2 连续摆动与接触设计", 2), table([
         ["阶段", "机构姿态", "机械关注点"],
         ["搜索与越障", "机构抬起并远离地面", "不能进入相机视野或整车高度禁区"],
@@ -483,6 +551,28 @@ def build_story():
         ["运动与接地", "四轮共同接地，云台和套取机构全行程无干涉、夹线和刮地"],
         ["维护与安全", "电池可取出、总电源可快速断开，常用接口和紧固点可达"],
     ], [42 * mm, 118 * mm], small=True)]
+    story += [PageBreak(), heading("附录：实物结构照片对照", 1)]
+    story += [photo_pair(
+        "real_vehicle.jpg", "整车：双层车架、四轮与前置任务区",
+        "real_battery_stack.jpg", "堆叠：低位电池与上方独立板卡",
+        max_h=45 * mm,
+    )]
+    story += [photo_pair(
+        "real_rdk_layout.jpg", "顶层：RDK、相机支架与接口关系",
+        "real_camera_gimbal.jpg", "视觉：GS130W、支架和云台舵机",
+        max_h=45 * mm,
+    )]
+    story += [photo_pair(
+        "real_motor_wheel.jpg", "行走：MG310电机与65 mm轮组",
+        "real_capture_mechanism.jpg", "机构：前置方框与两前轮关系",
+        max_h=45 * mm,
+    )]
+    story += [table([
+        ["照片对应的结构结论", "仍需通过实车验收的内容"],
+        ["整车已经形成底层动力、低位电池和上层计算视觉的分层布局", "最终配重下的轴载、重心、外包络和四轮共同接地"],
+        ["电池与板卡复用同一投影区域，RDK与相机接口可从上方接近", "板底绝缘、连续温升、线束应力释放和防撞保护"],
+        ["电机轮组及前置机构可以从车体外侧检查和拆装", "防松、全行程干涉、离地间隙以及带载重复性"],
+    ], [77 * mm, 83 * mm], small=True)]
     return story
 
 

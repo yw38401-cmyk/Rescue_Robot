@@ -90,7 +90,7 @@ bool ChassisController_StartRelativeArcTurn(float base_counts_per_sample,
                                             uint32_t timeout_ms);
 
 /**
- * 65 mm轮定距离动作。distance_mm正数前进、负数倒车；最大速度80～300 mm/s。
+ * 65 mm轮定距离动作。distance_mm正数前进、负数倒车；最大速度80～900 mm/s。
  * 倒车自动采用+2.5度蟹行并在末3000 counts线性回正。
  */
 bool ChassisController_StartDistance(int32_t distance_mm,

@@ -1,0 +1,20 @@
+[Unit]
+Description=Rescue vision v2: left-only SEARCH and stopped stereo DEPTH
+After=network.target robot-gateway.service
+Wants=robot-gateway.service
+Conflicts=rescue-triggered-depth-verify.service rescue-final-materials-vision.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/sunrise/final_materials_control_runtime_v2
+EnvironmentFile=-/etc/rescue-robot/robot_modes.env
+ExecStart=/usr/bin/bash /home/sunrise/final_materials_control_runtime_v2/start_final_materials_control_vision.sh
+KillSignal=SIGINT
+KillMode=control-group
+TimeoutStopSec=25
+# A failed camera restart requires inspection; do not repeatedly reset MIPI.
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

@@ -792,7 +792,8 @@ bool ChassisController_StartDistance(int32_t distance_mm,
   }
   if (!CommandMayStart() || (absolute_distance_mm < 1U) ||
       (absolute_distance_mm > 4000U) || (maximum_speed_mm_s < 80U) ||
-      (maximum_speed_mm_s > 300U) || (timeout_ms < CHASSIS_SAMPLE_MS) ||
+      (maximum_speed_mm_s > CHASSIS65_DISTANCE_MAX_MM_S) ||
+      (timeout_ms < CHASSIS_SAMPLE_MS) ||
       (timeout_ms > 90000U))
   {
     return false;
@@ -820,7 +821,9 @@ bool ChassisController_StartDistance(int32_t distance_mm,
                              &velocity_profile_config,
                              0.0f);
   chassis_mode = CHASSIS_MODE_DISTANCE;
-  current_pwm_limit = CHASSIS65_NORMAL_PWM_LIMIT;
+  current_pwm_limit =
+      (maximum_speed_mm_s > CHASSIS65_REMOTE_NORMAL_MAX_MM_S) ?
+      CHASSIS65_OBSTACLE_PWM : CHASSIS65_NORMAL_PWM_LIMIT;
   run_limit_ms = timeout_ms;
   arc_base_target = 0.0f;
   distance_progress_counts = 0L;

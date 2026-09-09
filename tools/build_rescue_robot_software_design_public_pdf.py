@@ -21,7 +21,7 @@ import build_rescue_robot_software_design_pdf as design
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "output" / "pdf" / "智能救援小车软件系统设计说明_项目交流版_代码增强.pdf"
+OUTPUT = ROOT / "output" / "pdf" / "智能救援小车软件系统设计说明_项目交流版_代码扩充.pdf"
 PAGE_W, PAGE_H = A4
 
 
@@ -117,8 +117,8 @@ def code_block(title, source):
     code_style = ParagraphStyle(
         "CodeBody",
         fontName="Courier",
-        fontSize=6.9,
-        leading=8.4,
+        fontSize=6.5,
+        leading=7.6,
         textColor=colors.HexColor("#24313C"),
         leftIndent=0,
         spaceAfter=0,
@@ -131,8 +131,8 @@ def code_block(title, source):
         content,
         colWidths=[160 * mm],
         hAlign="LEFT",
-        spaceBefore=1 * mm,
-        spaceAfter=1.8 * mm,
+        spaceBefore=0.7 * mm,
+        spaceAfter=1.2 * mm,
         splitByRow=0,
     )
     block.setStyle(TableStyle([
@@ -142,8 +142,8 @@ def code_block(title, source):
         ("LINEBELOW", (0, 0), (-1, 0), 0.4, colors.HexColor("#8FA6B8")),
         ("LEFTPADDING", (0, 0), (-1, -1), 3 * mm),
         ("RIGHTPADDING", (0, 0), (-1, -1), 3 * mm),
-        ("TOPPADDING", (0, 0), (-1, -1), 1.1 * mm),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 1.1 * mm),
+        ("TOPPADDING", (0, 0), (-1, -1), 0.8 * mm),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0.8 * mm),
     ]))
     return block
 
@@ -210,11 +210,13 @@ def build_story():
         (1, "2.　软件总体架构"),
         (2, "2.1　分层职责"),
         (2, "2.2　数据与控制方向"),
-        (2, "2.3　模块协作关系"),
+        (2, "2.3　为什么采用这套软件架构"),
         (2, "2.4　数据生命周期"),
         (1, "3.　下位实时控制与安全设计"),
         (2, "3.1　调度与并发"),
         (2, "3.2　运动与机构控制"),
+        (3, "3.2.1　四轮速度PI与前馈"),
+        (3, "3.2.2　航向与角速度闭环"),
         (2, "3.3　安全设计"),
         (2, "3.4　故障分类"),
         (2, "3.5　启动与运行状态"),
@@ -254,7 +256,7 @@ def build_story():
         (2, "9.3　周期任务与并发模型"),
         (2, "9.4　模块隔离"),
         (1, "10.　关键软件机制"),
-        (2, "10.1　分层运动控制"),
+        (2, "10.1　三环运动控制"),
         (2, "10.2　轨迹整形"),
         (2, "10.3　状态估计与质量标志"),
         (2, "10.4　感知到动作的门控"),
@@ -273,27 +275,24 @@ def build_story():
         (2, "13.2　启动顺序"),
         (2, "13.3　停止与重启"),
         (2, "13.4　健康监控"),
-        (1, "14.　后续演进计划"),
-        (2, "14.1　近期工作"),
-        (2, "14.2　中期工作"),
-        (2, "14.3　设计限制"),
-        (2, "14.4　功能完成判定"),
-        (2, "14.5　发布前评审清单"),
-        (1, "附录：文档体系与资料职责"),
-        (1, "附录：术语说明"),
+        (1, "14.　尚未完成的工作"),
+        (2, "14.1　近期要完成的内容"),
+        (2, "14.2　后续优化方向"),
+        (2, "14.3　目前的限制"),
+        (2, "14.4　怎样才算完成"),
     ], title=False)
     story += [NextPageTemplate("body"), PageBreak()]
 
     story += [heading("1. 项目概述与适用范围", 1), heading("1.1 项目目标", 2)]
     story += [P(
-        "项目面向智能救援场景，机器人在无人遥控条件下完成目标感知、接近、处置、转运和返回。"
-        "软件设计强调分层解耦、动作有界、状态可追踪、异常可停车和功能可验证。"
+        "这套软件用于智能救援小车的自主运行。比赛过程中，小车需要自己完成目标识别、接近、围捕、转运和返回。"
+        "我们把视觉、任务判断和底盘实时控制分开实现，主要考虑是：图像处理可以偶尔变慢，但电机控制和停车保护不能跟着变慢。"
     )]
     story += [heading("1.2 说明范围", 2)] + bullets([
-        "说明系统职责、数据流向、模式边界和安全设计原则。",
-        "功能完成度采用能力级描述，详细试验数据归入测试记录管理。",
-        "接线、通信、控制与机构参数由对应工程配置管理，本说明不替代标定文件。",
-        "部署、调试和故障注入操作由运行维护手册规定。",
+        "说明RDK、控制网关、STM32和执行机构分别负责什么，以及数据怎样在它们之间流动。",
+        "说明底盘闭环、任务流程和故障停车的主要做法；具体测试数据放在测试记录中。",
+        "接线、通信参数、控制参数和机构行程仍以正式工程配置为准，不能从本文直接抄参数上车。",
+        "烧录、标定和故障测试按运行维护资料操作。",
     ])
     story += [Spacer(1, 2.4 * mm), P(
         "本文件中的“已实现”表示正式工程具有相应功能和验证证据；它不等同于完整比赛任务已经全部完成。",
@@ -322,15 +321,11 @@ def build_story():
         ["数据有时效", "观测、命令和遥测均带有新鲜度判断，过期信息不得继续使用"],
         ["渐进开放", "先完成单模块和局部闭环，再开放完整任务和复杂恢复"],
     ], [45 * mm, 115 * mm])]
-    story += [code_block("代码 1-1　整数输出限幅（C）", """
-static int32_t ClampI32(int32_t value, int32_t low, int32_t high)
-{
-    if (value < low) { return low; }
-    if (value > high) { return high; }
-    return value;
-}
-""")]
-    story += [P("限幅函数由控制模块统一调用，使目标值、积分项和执行输出始终处于配置允许范围。", "s")]
+    story += [P(
+        "控制算法、执行限幅和安全停车采用不同模块实现：算法负责生成受约束目标，执行层负责最终输出，安全层可在任意阶段切零。"
+        "这种分离使参数调整不会改变故障优先级。",
+        "call",
+    )]
 
     story += [design.KeepTogether([
         heading("2. 软件总体架构", 1),
@@ -339,9 +334,9 @@ static int32_t ClampI32(int32_t value, int32_t low, int32_t high)
     ])]
     story += [heading("2.1 分层职责", 2), table([
         ["层级", "主要职责", "设计关注点"],
-        ["感知与决策层", "环境感知、目标选择、任务编排", "观测新鲜度、置信度和策略可解释性"],
-        ["通信与调度层", "统一连接、权限管理、命令转发、状态汇总", "单一控制权、超时撤权和状态一致性"],
-        ["实时控制层", "运动闭环、机构控制、状态机与故障停车", "实时性、限幅、互锁和默认安全"],
+        ["RDK X5感知与决策层", "GS130W采集、目标识别、目标选择与任务编排", "观测新鲜度、置信度和策略可解释性"],
+        ["网关与调度层", "统一USB CDC连接、权限管理、命令转发、状态汇总", "单一控制权、超时撤权和状态一致性"],
+        ["STM32F405实时控制层", "四轮闭环、机构控制、状态机与故障停车", "实时性、限幅、互锁和默认安全"],
         ["执行层", "底盘与机构动作", "方向一致性、机械边界和供电可靠性"],
     ], [34 * mm, 66 * mm, 60 * mm], small=True)]
     story += [heading("2.2 数据与控制方向", 2)] + bullets([
@@ -350,15 +345,16 @@ static int32_t ClampI32(int32_t value, int32_t low, int32_t high)
         "下位系统独立执行限幅、超时、故障锁止和默认停车，上层不能绕过本地保护。",
         "状态、动作和故障按统一编号记录，诊断信息与运行许可相互隔离。",
     ])
-    story += [heading("2.3 模块协作关系", 2), table([
-        ["协作场景", "上位职责", "下位职责"],
-        ["启动", "加载任务配置并建立连接", "完成自检、身份确认和运行许可判断"],
-        ["目标搜索", "更新候选目标并选择观察动作", "执行有界运动并持续上报状态"],
-        ["停车测量", "请求停止并等待稳定状态", "完成减速停车并确认运动状态"],
-        ["目标接近", "根据观测生成语义速度或距离动作", "执行闭环控制、限幅和超时处理"],
-        ["机构动作", "编排动作顺序并检查任务条件", "执行软限位、速率限制和底盘互锁"],
-        ["异常处理", "取消当前任务并选择降级路径", "立即停止危险输出并保留故障原因"],
-    ], [36 * mm, 62 * mm, 62 * mm], small=True)]
+    story += [heading("2.3 为什么采用这套软件架构", 2), table([
+        ["我们的做法", "对小车的好处", "实际原因", "使用时要注意"],
+        ["RDK X5负责视觉，STM32F405负责底盘", "图像识别和电机闭环不会互相拖慢", "识别一帧的耗时会波动，而20 ms底盘周期必须稳定", "两端状态和启动顺序要对得上"],
+        ["RDK只下发速度、距离和转角", "上层不用知道PWM和具体电机接线", "换轮或重新标定后，只改底盘参数，不改任务程序", "单位、超时和完成条件要写清楚"],
+        ["所有模式通过同一个网关", "不会出现两个脚本同时发车", "遥控、标定和自主都要用同一条控制链路", "网关退出时必须立即撤销控制权"],
+        ["四个车轮分别做前馈和速度PI", "四轮速度更一致，负载变化时也能自动修正", "固定PWM在架空、落地和带载时速度差别较大", "前馈要逐轮测，积分和PWM都要限幅"],
+        ["航向P外环加角速度PI中环", "直线保持和转向响应可以分开调", "四轮同速不代表车身一定走直，地面滑移会带来偏航", "IMU只适合短时约束，长期还要靠视觉"],
+        ["停车后测量，再执行一小段动作", "双目测距更稳，目标丢失时不会一直沿旧方向开", "近距离连续追踪容易受运动模糊和近场盲区影响", "速度会慢一些，但更容易检查和复现"],
+        ["停车权放在STM32一侧", "RDK重启或程序卡住时小车仍能停下", "安全停车不能依赖Linux程序及时响应", "故障后重新自检，不自动接着跑"],
+    ], [31 * mm, 43 * mm, 53 * mm, 33 * mm], small=True)]
     story += [heading("2.4 数据生命周期", 2)] + bullets([
         "采集：传感器和执行反馈在各自周期内形成原始样本。",
         "校验：检查数据范围、完整性、时间连续性和来源状态。",
@@ -387,11 +383,63 @@ static void RunControlTask(uint32_t now_ms)
     story += [P("函数使用无符号时间差判断任务是否到期，未到期立即返回；周期常量由正式工程配置。", "s")]
     story += [heading("3.2 运动与机构控制", 2), table([
         ["功能", "设计说明"],
-        ["底盘运动", "采用闭环速度与航向控制，目标、输出、积分和变化率均受约束"],
-        ["距离动作", "使用平滑启停与到点停车，支持取消、超时和异常中止"],
-        ["转向动作", "依据车辆运动学和实测标定形成有界滚动转向，具体参数由配置管理"],
+        ["底盘运动", "上层速度语义先转换为四轮目标，再经过逐轮前馈与速度PI形成PWM"],
+        ["距离动作", "编码器进度与S形速度目标共同决定加速、减速和到点停车"],
+        ["转向动作", "相对航向P外环生成角速度目标，角速度PI中环生成左右差速修正"],
         ["机构控制", "接收语义目标，由下位系统执行软限位、速率限制、互锁和故障关闭"],
     ], [40 * mm, 120 * mm])]
+    story += [heading("3.2.1 四轮速度PI与前馈", 2), P(
+        "四个MG310车轮分别使用独立速度环。目标速度先进入按车轮、方向区分的静摩擦与比例前馈，前馈承担主要驱动力；"
+        "PI用来修正负载、轮胎附着和电机本身的差异。控制误差为 e = r - y，积分按 I(k)=I(k-1)+e·dt 更新，"
+        "最终修正量 u = Kp·e + Ki·I。输出饱和且误差仍把输出推向饱和方向时暂停积分，避免解除限幅后突然冲车。"
+    )]
+    story += [code_block("代码 3-2　带条件积分抗饱和的PI核心（C，正式工程节选）", """
+error = target - measurement;
+proposed_integral = controller->integral + error * dt_seconds;
+proposed_integral = LimitFloat(proposed_integral,
+                               controller->integral_min,
+                               controller->integral_max);
+unclamped_output = controller->kp * error;
+unclamped_output += controller->ki * proposed_integral;
+output = LimitFloat(unclamped_output,
+                    controller->output_min,
+                    controller->output_max);
+
+saturated_high = (unclamped_output > controller->output_max) &&
+                 (error > 0.0f);
+saturated_low = (unclamped_output < controller->output_min) &&
+                (error < 0.0f);
+if (!saturated_high && !saturated_low) {
+    controller->integral = proposed_integral;
+}
+""")]
+    story += [P("正式模块保留通用PID结构，但当前车轮速度内环的微分项为零，因此实际按PI运行。停车、换向或目标接近零时清除积分。", "s")]
+    story += [code_block("代码 3-3　逐轮前馈与PI合成（C，正式工程节选）", """
+for (index = 0U; index < CHASSIS_WHEEL_COUNT; ++index) {
+    if (target_count[index] <= 0.1f) {
+        PidController_Reset(&speed_pid[index]);
+        WritePwm(index, 0U);
+        continue;
+    }
+    correction = PidController_Update(&speed_pid[index],
+                                      target_count[index], speed,
+                                      (float)dt_ms / 1000.0f);
+    WritePwm(index, LimitPwm(
+        MotorFeedforward_Calculate(index, motion_direction,
+                                   target_count[index], current_pwm_limit)
+        + correction));
+}
+""")]
+    story += [heading("3.2.2 航向与角速度闭环", 2), table([
+        ["控制层", "输入与误差", "输出", "工程边界"],
+        ["相对航向P外环", "目标相对航向 - IMU积分航向", "目标角速度", "限制最大角速度，接近目标自动收敛"],
+        ["角速度PI中环", "目标角速度 - 滤波陀螺角速度", "左右侧速度差", "只在积分区内累积并限制差速符号"],
+        ["四轮速度PI内环", "各轮目标 - 编码器速度", "各轮PWM修正", "逐轮限幅、换向清零、反馈异常停车"],
+    ], [36 * mm, 53 * mm, 35 * mm, 36 * mm], small=True)]
+    story += [P(
+        "实际运行时，航向环先算还需要多大的转向速度，角速度环再算左右两侧应相差多少，最后由四个车轮速度环把目标落实到电机。"
+        "LSM6DS3TR-C只负责短时间内的相对航向；时间一长会积累漂移，因此后续仍要用视觉位置把方向拉回来。"
+    )]
     story += [heading("3.3 安全设计", 2)] + bullets([
         "上电、复位、失联、传感器异常和故障状态默认停车。",
         "运动命令、通信连接和关键传感器均有独立新鲜度检查。",
@@ -399,7 +447,7 @@ static void RunControlTask(uint32_t now_ms)
         "机构动作与底盘速度、换向和停车状态互锁，异常时优先关闭输出。",
         "程序看门狗只在关键周期任务正常完成后刷新，复位后重新进入安全启动流程。",
     ])
-    story += [code_block("代码 3-2　运行许可门控（C）", """
+    story += [code_block("代码 3-4　运行许可门控（C）", """
 static bool MotionAllowed(const SystemState *state)
 {
     return state->link_fresh && state->sensor_ok &&
@@ -417,6 +465,17 @@ static void ApplyMotion(const SystemState *state)
 }
 """)]
     story += [P("许可条件集中判断，失败路径统一进入安全输出；上层任务不能通过普通命令绕过该判断。", "s")]
+    story += [code_block("代码 3-5　整车紧急停车入口（C，正式工程节选）", """
+void RobotApp_EmergencyStop(void)
+{
+    remote_control_running = false;
+    RobotStartGate_EnterFault(&start_gate);
+    ChassisController_EmergencyStop();
+    ServoController_EmergencyStop();
+    MotorOutputs_Stop();
+}
+""")]
+    story += [P("紧急停车先锁定规则状态，再依次撤销底盘、机构和电机输出，防止后续周期任务重新启动车辆。", "s")]
     story += [heading("3.4 故障分类", 2), table([
         ["类别", "处置原则"],
         ["通信与命令异常", "撤销运行许可并停车；是否锁止取决于运行模式和严重度"],
@@ -455,10 +514,11 @@ static void ApplyMotion(const SystemState *state)
         ["比赛自主", "执行完整任务流程；仅在所有前置验收通过后开放"],
     ], [42 * mm, 118 * mm])]
     story += [heading("4.3 通信与权限", 2)] + bullets([
-        "一个统一通信入口管理下位链路，其他功能通过模式客户端访问。",
+        "RDK上的统一网关独占控制板USBC500口USB CDC链路，其他功能通过模式客户端访问。",
         "同一时刻只有一个运动控制租约，模式退出、断连或超时立即撤权。",
         "关键事件采用可确认、可去重的语义；普通诊断不能改变运行状态。",
-        "设备名称、链路参数、报文布局、消息编号和超时数值由正式工程配置统一管理。",
+        "UART4只作为明确启用的诊断回退链路，不能与USB CDC同时成为控制报文来源。",
+        "设备名称、报文布局、消息编号和超时数值由正式工程配置统一管理。",
     ])
     story += [code_block("代码 4-1　控制租约检查（Python）", """
 def dispatch_request(request, lease, now_ms):
@@ -472,6 +532,33 @@ def dispatch_request(request, lease, now_ms):
     return True
 """)]
     story += [P("模式请求必须同时满足所有者一致和时效有效；租约失效时先撤权停车，再等待新的合法申请。", "s")]
+    story += [code_block("代码 4-2　速度命令边界检查（Python，正式工程节选）", """
+linear = self._read_int(message, "linear_mm_s")
+angular = self._read_int(message, "angular_ddeg_s")
+deadman = message.get("deadman")
+if type(deadman) is not bool:
+    raise ValueError("deadman must be boolean")
+if not deadman and (linear != 0 or angular != 0):
+    raise ValueError("nonzero motion requires deadman")
+if not -REVERSE_LIMIT_MM_S <= linear <= FORWARD_LIMIT_MM_S:
+    raise ValueError("linear speed outside gateway envelope")
+if not -ANGULAR_LIMIT_DDEG_S <= angular <= ANGULAR_LIMIT_DDEG_S:
+    raise ValueError("angular speed outside gateway envelope")
+""")]
+    story += [P("速度和角速度必须在网关允许范围内，非零运动还要求死手条件有效；具体边界由正式配置维护。", "s")]
+    story += [code_block("代码 4-3　固定帧基本校验（C，正式工程节选）", """
+static bool FrameIsValid(const uint8_t *frame)
+{
+    uint16_t expected_crc;
+    if ((frame[0] != SOF0) || (frame[1] != SOF1) ||
+        (frame[2] != VERSION) || (frame[5] != PAYLOAD_SIZE)) {
+        return false;
+    }
+    expected_crc = Crc16(frame, 14U);
+    return expected_crc == ReadU16(&frame[14]);
+}
+""")]
+    story += [P("接收端先检查帧头、版本和长度，再比较CRC；校验失败的字节流不会进入运动命令处理。", "s")]
     story += [heading("4.4 感知处理链", 2), table([
         ["阶段", "处理内容", "异常处理"],
         ["图像获取", "形成左右视图和采集时间信息", "帧过期、不同步或设备异常时丢弃"],
@@ -481,7 +568,7 @@ def dispatch_request(request, lease, now_ms):
         ["稳定判定", "结合连续观测和运动状态形成可用目标", "观测中断或时间过期时撤销目标"],
         ["任务输出", "生成对准、接近或重新搜索建议", "所有建议仍需经过模式和安全门控"],
     ], [32 * mm, 73 * mm, 55 * mm], small=True)]
-    story += [code_block("代码 4-2　观测新鲜度检查（Python）", """
+    story += [code_block("代码 4-4　观测新鲜度检查（Python）", """
 def observation_is_fresh(observation, now_s, max_age_s):
     observed_s = observation.get("observed_monotonic_s")
     if not isinstance(observed_s, (int, float)):
@@ -670,13 +757,24 @@ static void Task_Enter(TaskContext *ctx, TaskState next)
         "配置加载失败使用安全默认值并禁止运动，不自动猜测缺失参数。",
     ])
 
-    story += [heading("10. 关键软件机制", 1), heading("10.1 分层运动控制", 2), table([
+    story += [heading("10. 关键软件机制", 1), heading("10.1 三环运动控制", 2), table([
         ["层级", "目标", "设计作用"],
-        ["动作规划", "形成平滑速度、距离和转向过程", "约束起步、减速、停止和动作持续时间"],
-        ["航向控制", "保持动作所需相对朝向或角速度", "修正左右侧运动差异并限制转向突变"],
-        ["车轮控制", "跟踪各轮或各侧目标速度", "补偿负载差异并限制驱动输出"],
+        ["动作规划", "形成S形速度、距离和滚动转向过程", "约束起步、减速、停止和动作持续时间"],
+        ["航向P与角速度PI", "由相对航向生成角速度，再生成左右差速", "抑制左右侧差异并限制转向突变"],
+        ["逐轮前馈与速度PI", "跟踪四个车轮的独立目标速度", "补偿静摩擦、负载和电机差异"],
         ["安全钳位", "检查许可、故障、超时和硬件边界", "在任意控制层之外保留最终切零能力"],
     ], [42 * mm, 58 * mm, 60 * mm])]
+    story += [heading("控制参数整定顺序", 2), table([
+        ["步骤", "调整对象", "观察量", "通过后才开放"],
+        ["1 单轮架空", "方向、编码器符号与前馈", "起转、稳态速度、停车和反向一致性", "逐轮速度PI"],
+        ["2 四轮架空", "Kp、Ki、积分与PWM限幅", "上升过程、稳态误差、饱和与单轮差异", "低速落地直线"],
+        ["3 落地直线", "航向P与角速度PI", "航向误差、角速度波动、左右侧修正", "距离与滚动转向"],
+        ["4 组合动作", "S形规划、到点阈值与转向映射", "制动距离、转角重复性、打滑与温升", "任务闭环"],
+    ], [26 * mm, 44 * mm, 62 * mm, 28 * mm], small=True)]
+    story += [P(
+        "整定时不从高层任务反向猜参数：先使单轮前馈可控，再使速度PI只做小幅修正，随后开放IMU中外环。"
+        "每次只改变一类参数，并保留目标、反馈、饱和状态和停车结果；任何异常先恢复零输出。"
+    )]
     story += [heading("10.2 轨迹整形", 2)] + bullets([
         "运动目标不直接阶跃到终值，而是根据动作类型生成连续的加速、匀速和减速阶段。",
         "距离动作将剩余距离、当前速度和停车能力共同用于减速判断，避免仅靠固定时间停车。",
@@ -800,21 +898,21 @@ static void Task_Enter(TaskContext *ctx, TaskState next)
         ["系统", "计算负载、存储空间和进程存活", "降级非关键功能并保持安全任务"],
     ], [36 * mm, 69 * mm, 55 * mm], small=True)]
 
-    story += [heading("14. 后续演进计划", 1), heading("14.1 近期工作", 2)] + bullets([
+    story += [heading("14. 尚未完成的工作", 1), heading("14.1 近期要完成的内容", 2)] + bullets([
         "完成两路机构的独立标定、互锁验证和带载安全测试。",
         "完成感知在不同距离、角度、光照和遮挡条件下的重复性验证。",
         "完善动作完成事件、任务状态和故障原因在两端的一致表达。",
         "完成搜索、处置、转运、释放和返回的分阶段局部闭环。",
         "补齐通信断链、电量下降、堵转和程序异常的整车故障注入。",
     ])
-    story += [heading("14.2 中期工作", 2)] + bullets([
+    story += [heading("14.2 后续优化方向", 2)] + bullets([
         "在可靠相对位姿观测基础上完善短距离轨迹和末端位姿控制。",
         "建立场地边界、障碍和安全区域的统一语义表示。",
         "形成从候选目标、失败历史到任务优先级的可解释决策模型。",
         "完成满载、长时间、多轮和不同地面条件下的稳定性测试。",
         "冻结比赛配置、运行手册、回退方案和现场检查清单。",
     ])
-    story += [heading("14.3 设计限制", 2), table([
+    story += [heading("14.3 目前的限制", 2), table([
         ["限制", "影响", "处理方向"],
         ["相对传感器存在累计误差", "长距离位姿不能只依赖底盘反馈", "引入可靠环境或视觉位置约束"],
         ["滑移转向受地面与载荷影响", "相同命令的横向误差可能波动", "使用闭环观测并限制开环补偿"],
@@ -822,7 +920,7 @@ static void Task_Enter(TaskContext *ctx, TaskState next)
         ["机构缺少完整位置反馈", "命令到位不等于机械到位", "结合时间、视觉和可选传感器验证"],
         ["完整任务仍在迭代", "当前能力不能等同于比赛完成版", "按模块、局部闭环和全流程逐级验收"],
     ], [45 * mm, 63 * mm, 52 * mm], small=True)]
-    story += [heading("14.4 功能完成判定", 2), table([
+    story += [heading("14.4 怎样才算完成", 2), table([
         ["判定维度", "完成要求"],
         ["实现", "功能进入正式工程，不依赖临时脚本、人工补偿或未受控参数"],
         ["构建", "目标平台能够稳定构建，发布物与源代码及配置保持一致"],
@@ -831,65 +929,6 @@ static void Task_Enter(TaskContext *ctx, TaskState next)
         ["文档", "设计、配置、操作、限制和测试结论与当前工程一致"],
         ["重复性", "多轮验证结果稳定，偶然成功不作为完成依据"],
     ], [42 * mm, 118 * mm])]
-    story += [heading("14.5 发布前评审清单", 2)] + bullets([
-        "确认硬件版本、软件版本、任务配置和测试记录之间能够相互追溯。",
-        "确认默认停车、运行许可、命令超时、急停和故障锁止未被调试代码绕过。",
-        "确认所有运动与机构目标均有限幅、变化率限制、超时和取消路径。",
-        "确认感知观测、命令和反馈的时间属性得到检查，旧数据不会继续驱动车辆。",
-        "确认统一通信入口没有被其他进程或调试工具直接争用。",
-        "确认日志、界面和诊断在高负载下不会阻塞实时控制或延长运行许可。",
-        "确认现场停止、断电、复位和回退步骤已写入运行维护资料并经过演练。",
-        "确认尚未验证的功能和限制被明确记录，不把局部闭环描述为完整比赛能力。",
-    ])
-    story += [heading("附录：文档体系与资料职责", 1), table([
-        ["资料类型", "主要内容", "用途"],
-        ["软件设计说明", "系统目标、架构、职责、安全与验证方法", "方案评审和设计复核"],
-        ["工程配置", "硬件资源、接口参数、控制与机构标定", "构建、部署和实车运行"],
-        ["测试记录", "环境、步骤、现象、结果与异常", "完成度判定和问题追踪"],
-        ["运行维护手册", "启动、停止、标定、升级和故障处置", "现场操作和维护"],
-        ["发布记录", "版本、变更、验证范围和发布物", "版本追溯和回退"],
-    ], [42 * mm, 70 * mm, 48 * mm], small=True)]
-    story += [heading("文档使用与维护", 2), table([
-        ["场景", "处理要求"],
-        ["项目展示或方案评审", "使用本说明了解总体设计、完成度与安全边界"],
-        ["制造、标定或实车调试", "同时查阅对应工程配置、测试记录和运行维护手册"],
-        ["设计变更", "同步更新相关接口、验证结论和发布记录"],
-        ["发现资料不一致", "暂停引用冲突内容，以正式工程和最新验证记录复核"],
-    ], [48 * mm, 112 * mm])]
-    term_table = table([
-        ["术语", "说明"],
-        ["语义动作", "描述速度、距离、转向、机构目标或取消意图的上层命令，不等同于底层驱动输出"],
-        ["运行许可", "系统允许执行非零动作的综合条件，由模式、身份、通信和安全状态共同决定"],
-        ["控制租约", "模式在有限时间内获得的唯一控制权，退出、断连或超时后自动释放"],
-        ["观测新鲜度", "用于判断感知或遥测数据是否仍可用于当前决策的时间属性"],
-        ["质量标志", "与数值同时给出的有效性、一致性或可信度信息"],
-        ["互锁", "一个模块必须满足其他模块状态后才能执行动作的安全约束"],
-        ["锁止", "故障发生后保持危险输出关闭，普通命令不能自动恢复的状态"],
-        ["幂等", "同一关键命令重复到达时不会重复产生危险动作的接口性质"],
-        ["配置基线", "经过评审和验证、可与软件及硬件版本对应的正式参数集合"],
-        ["局部闭环", "只完成完整比赛任务中的一个受限阶段，不代表全任务已经完成"],
-    ], [42 * mm, 118 * mm], small=True)
-    # 术语表位于文末，仅收紧单元格内边距，避免最后两行被单独挤到新页。
-    term_table.setStyle(TableStyle([
-        ("TOPPADDING", (0, 0), (-1, -1), 0.55 * mm),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 0.55 * mm),
-    ]))
-    story += [heading("附录：术语说明", 1), term_table]
-    story += [code_block("代码 A-1　故障事件记录（C）", """
-typedef struct {
-    uint32_t time_ms;
-    uint16_t state;
-    uint16_t fault;
-} FaultEvent;
-
-static void RecordFault(FaultEvent *event, uint16_t state, uint16_t fault)
-{
-    event->time_ms = HAL_GetTick();
-    event->state = state;
-    event->fault = fault;
-}
-""")]
-    story += [P("故障记录只保存定位问题所需的时间、状态和类别，不参与实时控制计算。", "s")]
     return story
 
 
@@ -898,27 +937,27 @@ def main():
     design.S = design.styles()
     # 目录单独占两页后，正文略微收紧行距，保持整份说明在目标页数内。
     design.S["n"].fontSize = 8.2
-    design.S["n"].leading = 11.6
-    design.S["n"].spaceAfter = 1.15 * mm
+    design.S["n"].leading = 11.0
+    design.S["n"].spaceAfter = 0.9 * mm
     design.S["b"].fontSize = 8.2
-    design.S["b"].leading = 11.6
-    design.S["b"].spaceAfter = 0.45 * mm
+    design.S["b"].leading = 11.0
+    design.S["b"].spaceAfter = 0.3 * mm
     design.S["h1"].fontSize = 15.5
     design.S["h1"].leading = 19.5
-    design.S["h1"].spaceBefore = 2.1 * mm
-    design.S["h1"].spaceAfter = 2.4 * mm
+    design.S["h1"].spaceBefore = 1.8 * mm
+    design.S["h1"].spaceAfter = 2.0 * mm
     design.S["h2"].fontSize = 12
-    design.S["h2"].leading = 15.5
-    design.S["h2"].spaceBefore = 2.1 * mm
-    design.S["h2"].spaceAfter = 1.2 * mm
+    design.S["h2"].leading = 15.0
+    design.S["h2"].spaceBefore = 1.8 * mm
+    design.S["h2"].spaceAfter = 1.0 * mm
     design.S["tb"].fontSize = 7.6
-    design.S["tb"].leading = 9.7
+    design.S["tb"].leading = 9.2
     design.S["th"].fontSize = 7.6
-    design.S["th"].leading = 9.7
+    design.S["th"].leading = 9.2
     design.S["ts"].fontSize = 6.7
-    design.S["ts"].leading = 8.6
+    design.S["ts"].leading = 8.2
     design.S["ths"].fontSize = 6.7
-    design.S["ths"].leading = 8.6
+    design.S["ths"].leading = 8.2
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     frame = Frame(18 * mm, 17 * mm, PAGE_W - 36 * mm, PAGE_H - 34 * mm, id="body")
     doc = design.DesignDoc(
