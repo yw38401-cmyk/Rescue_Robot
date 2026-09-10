@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODE="${1:-status}"
+SUPPORTED="remote gamepad autonomous materials-approach green-capture chassis-test servo-test imu-bump-test straight-forward-3s"
+
+stop_modes() {
+  # 旧桥服务可能从未安装或已经删除。停止不存在的单元不应阻断
+  # 正式模式切换；每个 stop 都允许“单元不存在”这一可接受结果。
+  systemctl stop pc-remote-bridge.service 2>/dev/null || true
+  systemctl stop robot-mode@remote.service robot-mode@autonomous.service || true
+  systemctl stop robot-mode@materials-approach.service || true
+  systemctl stop robot-mode@green-capture.service || true
+  systemctl stop robot-mode@chassis-test.service robot-mode@servo-test.service || true
+  systemctl stop robot-mode@gamepad.service || true
+  systemctl stop robot-mode@imu-bump-test.service || true
+  systemctl stop robot-mode@straight-forward-3s.service || true
+}
+
+case "$MODE" in
+  remote|gamepad|autonomous|materials-approach|green-capture|chassis-test|servo-test|imu-bump-test|straight-forward-3s)
+    stop_modes
+    systemctl start robot-gateway.service
+    if [[ "$MODE" == "gamepad" ]]; then
+      systemctl start rescue-xpad-bind.service
+    fi
+    systemctl start "robot-mode@${MODE}.service"
+    systemctl --no-pager --full status "robot-mode@${MODE}.service"
+    ;;
+  stop)
+    stop_modes
+    ;;
+  status)
+    systemctl show robot-gateway.service -p ActiveState -p SubState -p MainPID -p NRestarts
+    systemctl show robot-mode@remote.service -p ActiveState -p SubState -p MainPID -p NRestarts
+    systemctl show robot-mode@autonomous.service -p ActiveState -p SubState -p MainPID -p NRestarts
+    systemctl show robot-mode@materials-approach.service -p ActiveState -p SubState -p MainPID -p NRestarts
+    systemctl show robot-mode@green-capture.service -p ActiveState -p SubState -p MainPID -p NRestarts
+    systemctl show robot-mode@chassis-test.service -p ActiveState -p SubState -p MainPID -p NRestarts
+    systemctl show robot-mode@servo-test.service -p ActiveState -p SubState -p MainPID -p NRestarts
+    systemctl show robot-mode@gamepad.service -p ActiveState -p SubState -p MainPID -p NRestarts
+    systemctl show robot-mode@imu-bump-test.service -p ActiveState -p SubState -p MainPID -p NRestarts
+    systemctl show robot-mode@straight-forward-3s.service -p ActiveState -p SubState -p MainPID -p NRestarts
+    ;;
+  *)
+    echo "usage: sudo robot-mode {remote|gamepad|autonomous|materials-approach|green-capture|chassis-test|servo-test|imu-bump-test|straight-forward-3s|stop|status}" >&2
+    echo "supported modes: $SUPPORTED" >&2
+    exit 2
+    ;;
+esac

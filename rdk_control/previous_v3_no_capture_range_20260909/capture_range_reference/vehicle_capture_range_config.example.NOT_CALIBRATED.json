@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "coordinate_space": "normalized_single_left_search_640x544",
+  "calibrated": false,
+  "frame_width": 640,
+  "frame_height": 544,
+  "point_order": [
+    "top_left",
+    "top_right",
+    "bottom_right",
+    "bottom_left"
+  ],
+  "points": [
+    {"x": 0.40, "y": 0.42},
+    {"x": 0.60, "y": 0.42},
+    {"x": 0.76, "y": 0.94},
+    {"x": 0.24, "y": 0.94}
+  ]
+}
